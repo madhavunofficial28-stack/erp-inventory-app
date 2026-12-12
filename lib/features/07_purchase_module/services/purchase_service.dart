@@ -85,7 +85,7 @@ class PurchaseService extends ChangeNotifier {
     try {
       final res = await http
           .get(Uri.parse('$_apiBaseUrl/state'), headers: _headers)
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 8));
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -129,73 +129,6 @@ class PurchaseService extends ChangeNotifier {
       _isSyncing = false;
       notifyListeners();
     }
-  }
-
-  // Requisition screen se bina pop-up ke seedha Purchase screen mein bhejne ke liye
-  void sendRequestToPurchase(ProductRequestModel req) {
-    final alreadyQueued = _purchaseQueue.any((r) => r.id == req.id);
-    if (!alreadyQueued) {
-      _purchaseQueue.insert(0, req);
-      _persistQueueItem(req);
-    }
-    _inventory.updateProductRequestStatus(req.id, RequestStatus.poCreated);
-    notifyListeners();
-  }
-
-  // Low-stock item ko seedha Purchase screen ki queue mein bhejne ke liye
-  void sendLowStockToPurchase(ProductModel product) {
-    final alreadyQueued = _purchaseQueue.any(
-          (r) => r.productId == product.id && r.requestNo.startsWith('LOW-'),
-    );
-    if (alreadyQueued) return;
-
-    final int suggestedQty =
-    (product.minReorderLevel - product.currentStock) > 0
-        ? (product.minReorderLevel - product.currentStock)
-        : 10;
-
-    final req = ProductRequestModel(
-      id: 'LOW-${product.id}-${DateTime.now().millisecondsSinceEpoch}',
-      requestNo: 'LOW-${product.skuCode}',
-      productId: product.id,
-      skuCode: product.skuCode,
-      productName: product.productName,
-      category: product.category,
-      warehouseId: product.warehouseId,
-      warehouseName: product.warehouseName,
-      binCode: product.binCode,
-      requestedQty: suggestedQty,
-      uom: product.uom,
-      estimatedUnitPrice: product.purchasePrice,
-      priority: product.currentStock <= 0
-          ? RequestPriority.critical
-          : RequestPriority.urgent,
-      status: RequestStatus.poCreated,
-      requestedBy: 'Low-Stock Alert',
-      requiredByDate: DateTime.now().add(const Duration(days: 3)),
-      createdAt: DateTime.now(),
-      remarks: 'Auto-queued from Low Stock Reorder Watchlist',
-    );
-
-    _purchaseQueue.insert(0, req);
-    notifyListeners();
-    _persistQueueItem(req);
-  }
-
-  void rejectInventoryRequest(
-      String requestId, {
-        required String rejectedBy,
-        required String reason,
-      }) {
-    final cleanBy = rejectedBy.trim();
-    final cleanReason = reason.trim();
-    _rejectedRequestDetails[requestId] = (
-    rejectedBy: cleanBy,
-    reason: cleanReason,
-    );
-    _inventory.updateProductRequestStatus(requestId, RequestStatus.rejected);
-    notifyListeners();
-    _persistRejection(requestId, cleanBy, cleanReason);
   }
 
   void navigateToTab(int index) {
@@ -273,7 +206,85 @@ class PurchaseService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 1. VENDOR CRUD (LIVE MYSQL)
+  // 1. QUEUE & REQUISITION ACTIONS (ATOMIC NODE.JS ENDPOINTS)
+  // ==========================================================================
+  void sendRequestToPurchase(ProductRequestModel req) {
+    final alreadyQueued = _purchaseQueue.any((r) => r.id == req.id);
+    if (!alreadyQueued) {
+      _purchaseQueue.insert(0, req);
+    }
+    if (_useDummyTestMode) {
+      _inventory.updateProductRequestStatus(req.id, RequestStatus.poCreated);
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    _postQueueAndSync(req);
+  }
+
+  void sendLowStockToPurchase(ProductModel product) {
+    final alreadyQueued = _purchaseQueue.any(
+          (r) => r.productId == product.id && r.requestNo.startsWith('LOW-'),
+    );
+    if (alreadyQueued) return;
+
+    final int suggestedQty =
+    (product.minReorderLevel - product.currentStock) > 0
+        ? (product.minReorderLevel - product.currentStock)
+        : 10;
+
+    final req = ProductRequestModel(
+      id: 'LOW-${product.id}-${DateTime.now().millisecondsSinceEpoch}',
+      requestNo: 'LOW-${product.skuCode}',
+      productId: product.id,
+      skuCode: product.skuCode,
+      productName: product.productName,
+      category: product.category,
+      warehouseId: product.warehouseId,
+      warehouseName: product.warehouseName,
+      binCode: product.binCode,
+      requestedQty: suggestedQty,
+      uom: product.uom,
+      estimatedUnitPrice: product.purchasePrice,
+      priority: product.currentStock <= 0
+          ? RequestPriority.critical
+          : RequestPriority.urgent,
+      status: RequestStatus.poCreated,
+      requestedBy: 'Low-Stock Alert',
+      requiredByDate: DateTime.now().add(const Duration(days: 3)),
+      createdAt: DateTime.now(),
+      remarks: 'Auto-queued from Low Stock Reorder Watchlist',
+    );
+
+    _purchaseQueue.insert(0, req);
+    notifyListeners();
+    if (!_useDummyTestMode) {
+      _postQueueAndSync(req);
+    }
+  }
+
+  void rejectInventoryRequest(
+      String requestId, {
+        required String rejectedBy,
+        required String reason,
+      }) {
+    final cleanBy = rejectedBy.trim();
+    final cleanReason = reason.trim();
+    _rejectedRequestDetails[requestId] = (
+    rejectedBy: cleanBy,
+    reason: cleanReason,
+    );
+    if (_useDummyTestMode) {
+      _inventory.updateProductRequestStatus(requestId, RequestStatus.rejected);
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    _postRejectionAndSync(requestId, cleanBy, cleanReason);
+  }
+
+  // ==========================================================================
+  // 2. VENDOR CRUD (WITH PROPER PINCODE FIELD)
   // ==========================================================================
   void saveVendor(VendorModel vendor, {bool isEdit = false}) {
     if (isEdit) {
@@ -283,17 +294,21 @@ class PurchaseService extends ChangeNotifier {
       _vendors.insert(0, vendor);
     }
     notifyListeners();
-    _persistVendor(vendor);
+    if (!_useDummyTestMode) {
+      _persistVendor(vendor);
+    }
   }
 
   void deleteVendor(String vendorId) {
     _vendors.removeWhere((v) => v.id == vendorId);
     notifyListeners();
-    _deleteVendorRemote(vendorId);
+    if (!_useDummyTestMode) {
+      _deleteVendorRemote(vendorId);
+    }
   }
 
   // ==========================================================================
-  // 2. CREATE PURCHASE ORDER / ENTRY (LIVE MYSQL)
+  // 3. CREATE PURCHASE ORDER (ATOMIC ON NODE.JS)
   // ==========================================================================
   ({bool success, String message}) createPurchaseOrder({
     ProductRequestModel? sourceRequest,
@@ -345,17 +360,20 @@ class PurchaseService extends ChangeNotifier {
     );
 
     _purchaseOrders.insert(0, po);
-
     if (sourceRequest != null) {
       _purchaseQueue.removeWhere((r) => r.id == sourceRequest.id);
-      _inventory.updateProductRequestStatus(
-        sourceRequest.id,
-        RequestStatus.poCreated,
-      );
+      if (_useDummyTestMode) {
+        _inventory.updateProductRequestStatus(
+          sourceRequest.id,
+          RequestStatus.poCreated,
+        );
+      }
     }
-
     notifyListeners();
-    _persistOrder(po);
+
+    if (!_useDummyTestMode) {
+      _postOrderAndSync(po);
+    }
 
     return (
     success: true,
@@ -365,7 +383,7 @@ class PurchaseService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 3. ACCOUNTS ACTION: APPROVE / REJECT (LIVE MYSQL)
+  // 4. ACCOUNTS APPROVE & INVENTORY REJECT (ATOMIC NODE.JS ENDPOINTS)
   // ==========================================================================
   void approvePurchaseOrder(
       String poId, {
@@ -383,7 +401,10 @@ class PurchaseService extends ChangeNotifier {
     );
     _purchaseOrders[idx] = updated;
     notifyListeners();
-    _persistOrder(updated);
+
+    if (!_useDummyTestMode) {
+      _approveOrderRemote(poId, updatedArrivalDate);
+    }
   }
 
   void rejectOrderByInventory(
@@ -395,26 +416,27 @@ class PurchaseService extends ChangeNotifier {
     if (idx == -1) return;
 
     final po = _purchaseOrders[idx];
-    final updated = po.copyWith(
+    _purchaseOrders[idx] = po.copyWith(
       isRejectedByInventory: true,
       inventoryRejectedBy: rejectedBy.trim(),
       inventoryRejectionReason: reason.trim(),
       inventoryRejectionDate: DateTime.now(),
     );
-    _purchaseOrders[idx] = updated;
-
-    if (po.linkedRequestId != null) {
+    if (_useDummyTestMode && po.linkedRequestId != null) {
       _inventory.updateProductRequestStatus(
         po.linkedRequestId!,
         RequestStatus.rejected,
       );
     }
     notifyListeners();
-    _persistOrder(updated);
+
+    if (!_useDummyTestMode) {
+      _rejectOrderByInventoryRemote(poId, rejectedBy.trim(), reason.trim());
+    }
   }
 
   // ==========================================================================
-  // 4. MARK RECEIVED -> AUTO-POST GRN IN INVENTORY + PERSIST PO TO MYSQL
+  // 5. RECEIVE ORDER INTO INVENTORY (SINGLE ATOMIC MYSQL TRANSACTION)
   // ==========================================================================
   Future<({bool success, String message})> receiveOrderIntoInventory(
       String poId, {
@@ -426,6 +448,47 @@ class PurchaseService extends ChangeNotifier {
     }
 
     final po = _purchaseOrders[idx];
+    final cleanReceiver =
+    receivedBy.trim().isEmpty ? po.recipientName : receivedBy.trim();
+
+    // Server-side atomic transaction: PO + Auto-GRN + Ledger + Request status
+    if (!_useDummyTestMode) {
+      try {
+        final res = await http
+            .post(
+          Uri.parse(
+              '$_apiBaseUrl/orders/${Uri.encodeComponent(poId)}/receive'),
+          headers: _headers,
+          body: jsonEncode({'received_by': cleanReceiver}),
+        )
+            .timeout(const Duration(seconds: 10));
+
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        if (res.statusCode == 200 && body['success'] == true) {
+          _isBackendConnected = true;
+          await Future.wait([
+            syncFromBackend(),
+            _inventory.syncFromBackend(),
+          ]);
+          return (
+          success: true,
+          message: body['message']?.toString() ??
+              '${po.poNumber} received! +${po.quantity} ${po.uom} auto-added to Inventory stock.',
+          );
+        }
+        return (
+        success: false,
+        message: body['message']?.toString() ?? 'Failed to receive order.',
+        );
+      } catch (e) {
+        return (
+        success: false,
+        message: 'Server unreachable. Unable to receive ${po.poNumber}: $e',
+        );
+      }
+    }
+
+    // Standalone Dummy Test Mode fallback only
     if (po.approvalStatus != AccountsApprovalStatus.approved) {
       return (
       success: false,
@@ -454,27 +517,23 @@ class PurchaseService extends ChangeNotifier {
         poReferenceNo: po.poNumber,
         targetWarehouseName: po.warehouseName,
         targetBinCode: po.binCode,
-        receivedBy: receivedBy.trim().isEmpty ? po.recipientName : receivedBy,
+        receivedBy: cleanReceiver,
         remarks:
         'Auto-GRN from Purchase Module (${po.purchaseMode == PurchaseMode.online ? 'Online' : 'POP'} | ${po.poNumber})',
       );
     }
 
-    final updated = po.copyWith(
+    _purchaseOrders[idx] = po.copyWith(
       isReceivedInInventory: true,
       receivedDate: DateTime.now(),
     );
-    _purchaseOrders[idx] = updated;
-
     if (po.linkedRequestId != null) {
       _inventory.updateProductRequestStatus(
         po.linkedRequestId!,
         RequestStatus.received,
       );
     }
-
     notifyListeners();
-    await _persistOrder(updated);
 
     return (
     success: true,
@@ -484,12 +543,11 @@ class PurchaseService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // PRIVATE MYSQL PERSISTENCE & JSON SERIALIZATION HELPERS
+  // PRIVATE API CALLS
   // ==========================================================================
   Future<void> _persistVendor(VendorModel v) async {
-    if (_useDummyTestMode) return;
     try {
-      await http
+      final res = await http
           .post(
         Uri.parse('$_apiBaseUrl/vendors'),
         headers: _headers,
@@ -503,30 +561,35 @@ class PurchaseService extends ChangeNotifier {
           'gstin': v.gstin,
           'address': v.address,
           'pincode': v.pincode,
-          'payment_terms': v.pincode,
+          'payment_terms': 'Net 30',
           'status': v.status,
         }),
       )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        await syncFromBackend();
+      }
+    } catch (e) {
+      debugPrint('[PURCHASE_VENDOR_SAVE] Error: $e');
+    }
   }
 
   Future<void> _deleteVendorRemote(String vendorId) async {
-    if (_useDummyTestMode) return;
     try {
       await http
           .delete(
         Uri.parse('$_apiBaseUrl/vendors/${Uri.encodeComponent(vendorId)}'),
         headers: _headers,
       )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+          .timeout(const Duration(seconds: 6));
+    } catch (e) {
+      debugPrint('[PURCHASE_VENDOR_DELETE] Error: $e');
+    }
   }
 
-  Future<void> _persistQueueItem(ProductRequestModel req) async {
-    if (_useDummyTestMode) return;
+  Future<void> _postQueueAndSync(ProductRequestModel req) async {
     try {
-      await http
+      final res = await http
           .post(
         Uri.parse('$_apiBaseUrl/queue'),
         headers: _headers,
@@ -551,14 +614,18 @@ class PurchaseService extends ChangeNotifier {
           'created_at': req.createdAt.toIso8601String(),
         }),
       )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        await Future.wait([syncFromBackend(), _inventory.syncFromBackend()]);
+      }
+    } catch (e) {
+      debugPrint('[PURCHASE_QUEUE_ADD] Error: $e');
+    }
   }
 
-  Future<void> _persistOrder(PurchaseOrderModel o) async {
-    if (_useDummyTestMode) return;
+  Future<void> _postOrderAndSync(PurchaseOrderModel o) async {
     try {
-      await http
+      final res = await http
           .post(
         Uri.parse('$_apiBaseUrl/orders'),
         headers: _headers,
@@ -597,18 +664,70 @@ class PurchaseService extends ChangeNotifier {
           o.inventoryRejectionDate?.toIso8601String(),
         }),
       )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        await Future.wait([syncFromBackend(), _inventory.syncFromBackend()]);
+      }
+    } catch (e) {
+      debugPrint('[PURCHASE_ORDER_SAVE] Error: $e');
+    }
   }
 
-  Future<void> _persistRejection(
+  Future<void> _approveOrderRemote(
+      String poId,
+      DateTime? updatedArrivalDate,
+      ) async {
+    try {
+      final res = await http
+          .patch(
+        Uri.parse(
+            '$_apiBaseUrl/orders/${Uri.encodeComponent(poId)}/approve'),
+        headers: _headers,
+        body: jsonEncode({
+          'expected_arrival_date': updatedArrivalDate?.toIso8601String(),
+        }),
+      )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        await syncFromBackend();
+      }
+    } catch (e) {
+      debugPrint('[PURCHASE_ORDER_APPROVE] Error: $e');
+    }
+  }
+
+  Future<void> _rejectOrderByInventoryRemote(
+      String poId,
+      String rejectedBy,
+      String reason,
+      ) async {
+    try {
+      final res = await http
+          .post(
+        Uri.parse(
+            '$_apiBaseUrl/orders/${Uri.encodeComponent(poId)}/inventory-reject'),
+        headers: _headers,
+        body: jsonEncode({
+          'rejected_by': rejectedBy,
+          'reason': reason,
+        }),
+      )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        await Future.wait([syncFromBackend(), _inventory.syncFromBackend()]);
+      }
+    } catch (e) {
+      debugPrint('[PURCHASE_ORDER_INV_REJECT] Error: $e');
+    }
+  }
+
+  Future<void> _postRejectionAndSync(
       String requestId,
       String rejectedBy,
       String reason,
       ) async {
-    if (_useDummyTestMode) return;
     try {
-      await http
+      final res = await http
           .post(
         Uri.parse('$_apiBaseUrl/rejections'),
         headers: _headers,
@@ -618,10 +737,18 @@ class PurchaseService extends ChangeNotifier {
           'reason': reason,
         }),
       )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        await Future.wait([syncFromBackend(), _inventory.syncFromBackend()]);
+      }
+    } catch (e) {
+      debugPrint('[PURCHASE_REJECTION_SAVE] Error: $e');
+    }
   }
 
+  // ==========================================================================
+  // JSON DESERIALIZATION HELPERS
+  // ==========================================================================
   static int _asInt(dynamic v, [int fallback = 0]) {
     if (v is int) return v;
     if (v is num) return v.round();
