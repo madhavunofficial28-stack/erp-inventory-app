@@ -12,7 +12,7 @@ import 'accounts_action_screen.dart';
 import 'vendor_master_screen.dart';
 
 /// Main Plug-and-Play Entry Widget for the Purchase Module.
-/// Matches InventoryHubScreen's exact Bento UI, Launcher Grid & Dark/Light Theme.
+/// Matches InventoryHubScreen's exact Bento UI & Launcher Grid.
 class PurchaseHubScreen extends StatefulWidget {
   final String? apiBaseUrl;
   final String? authToken;
@@ -159,8 +159,7 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
                   ? Icons.notifications_active_outlined
                   : Icons.notifications_none_rounded,
               size: 19,
-              color:
-              hasAlert ? InvPalette.primaryIndigo : palette.textPrimary,
+              color: hasAlert ? InvPalette.primaryIndigo : palette.textPrimary,
             ),
           ),
           if (hasAlert)
@@ -218,8 +217,7 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
                 .length;
             final screenW = MediaQuery.of(ctx).size.width;
             final bool isMobile = screenW < 600;
-            final double panelWidth =
-            isMobile ? screenW - 24 : 420;
+            final double panelWidth = isMobile ? screenW - 24 : 420;
 
             return SafeArea(
               child: Align(
@@ -440,7 +438,8 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
                                                   Container(
                                                     width: 7,
                                                     height: 7,
-                                                    decoration: const BoxDecoration(
+                                                    decoration:
+                                                    const BoxDecoration(
                                                       color: InvPalette
                                                           .primaryIndigo,
                                                       shape: BoxShape.circle,
@@ -853,62 +852,10 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
                       ),
                     ),
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _buildNotificationBellButton(
-                        context,
-                        palette,
-                        isHubStyle: true,
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        tooltip: 'Sync with MySQL Backend',
-                        onPressed: _service.isSyncing ? null : _syncWithBackend,
-                        style: IconButton.styleFrom(
-                          backgroundColor: palette.cardBg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(ErpRadius.md),
-                            side: BorderSide(color: palette.border),
-                          ),
-                        ),
-                        icon: _service.isSyncing
-                            ? SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: palette.textPrimary,
-                          ),
-                        )
-                            : Icon(
-                          Icons.sync_rounded,
-                          size: 18,
-                          color: palette.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        tooltip: isDark
-                            ? 'Switch to Light Mode'
-                            : 'Switch to Dark Mode',
-                        onPressed: _service.toggleTheme,
-                        style: IconButton.styleFrom(
-                          backgroundColor: palette.cardBg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(ErpRadius.md),
-                            side: BorderSide(color: palette.border),
-                          ),
-                        ),
-                        icon: Icon(
-                          isDark
-                              ? Icons.light_mode_outlined
-                              : Icons.dark_mode_outlined,
-                          size: 18,
-                          color: palette.textPrimary,
-                        ),
-                      ),
-                    ],
+                  _buildNotificationBellButton(
+                    context,
+                    palette,
+                    isHubStyle: true,
                   ),
                 ],
               ),
@@ -1110,56 +1057,6 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
               _service,
             ),
           ),
-        _buildNotificationBellButton(
-          context,
-          palette,
-          isHubStyle: false,
-        ),
-        IconButton(
-          tooltip: 'Sync with MySQL Backend',
-          onPressed: _service.isSyncing ? null : _syncWithBackend,
-          style: IconButton.styleFrom(
-            backgroundColor: palette.cardElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(9),
-              side: BorderSide(color: palette.border),
-            ),
-          ),
-          icon: _service.isSyncing
-              ? SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: palette.textPrimary,
-            ),
-          )
-              : Icon(
-            Icons.sync_rounded,
-            size: 18,
-            color: palette.textPrimary,
-          ),
-        ),
-        IconButton(
-          tooltip: _service.isDarkMode
-              ? 'Switch to Light Mode'
-              : 'Switch to Dark Mode',
-          onPressed: _service.toggleTheme,
-          style: IconButton.styleFrom(
-            backgroundColor: palette.cardElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(9),
-              side: BorderSide(color: palette.border),
-            ),
-          ),
-          icon: Icon(
-            _service.isDarkMode
-                ? Icons.light_mode_outlined
-                : Icons.dark_mode_outlined,
-            size: 18,
-            color: palette.textPrimary,
-          ),
-        ),
       ],
     );
 
@@ -1668,9 +1565,8 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
       ),
     );
 
-    final int safeYear = yearOptions.contains(_reportYear)
-        ? _reportYear
-        : yearOptions.last;
+    final int safeYear =
+    yearOptions.contains(_reportYear) ? _reportYear : yearOptions.last;
 
     return BentoCard(
       palette: palette,

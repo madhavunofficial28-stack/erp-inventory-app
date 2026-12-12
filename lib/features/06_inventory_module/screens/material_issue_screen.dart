@@ -204,6 +204,57 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     return null;
   }
 
+  /// Returns only those inventory products that have been issued to [projectId].
+  List<ProductModel> _getProductsForProject(String projectId) {
+    final issueLogs = _projectService
+        .getLogsForProject(projectId)
+        .where((l) => l.type == ProjectTxnType.materialIssue)
+        .toList();
+
+    if (issueLogs.isEmpty) return const [];
+
+    final Set<String> issuedIds = {};
+    final Set<String> issuedSkus = {};
+    final Set<String> issuedNames = {};
+
+    for (final log in issueLogs) {
+      if (log.productId.trim().isNotEmpty) {
+        issuedIds.add(log.productId.trim());
+      }
+      if (log.skuCode.trim().isNotEmpty) {
+        issuedSkus.add(log.skuCode.trim().toLowerCase());
+      }
+      if (log.productName.trim().isNotEmpty) {
+        issuedNames.add(log.productName.trim().toLowerCase());
+      }
+    }
+
+    return _service.products.where((p) {
+      return issuedIds.contains(p.id.trim()) ||
+          issuedSkus.contains(p.skuCode.trim().toLowerCase()) ||
+          issuedNames.contains(p.productName.trim().toLowerCase());
+    }).toList();
+  }
+
+  /// Returns total quantity issued to [projectId] for a specific [product].
+  int _getProjectIssuedQtyForProduct(String projectId, ProductModel product) {
+    final pId = product.id.trim();
+    final pSku = product.skuCode.trim().toLowerCase();
+    final pName = product.productName.trim().toLowerCase();
+
+    int totalIssued = 0;
+    for (final log in _projectService.getLogsForProject(projectId)) {
+      if (log.type != ProjectTxnType.materialIssue) continue;
+      final bool matches = log.productId.trim() == pId ||
+          (pSku.isNotEmpty && log.skuCode.trim().toLowerCase() == pSku) ||
+          (pName.isNotEmpty && log.productName.trim().toLowerCase() == pName);
+      if (matches) {
+        totalIssued += log.quantity;
+      }
+    }
+    return totalIssued;
+  }
+
   void _clearMaterialIssueForm() {
     _slipNoCtrl.text = _service.generateNextIssueSlip();
     _issueProductId = null;
@@ -679,7 +730,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     final int qty = int.tryParse(_issueQtyCtrl.text.trim()) ?? 0;
     final int available = product?.currentStock ?? 0;
     final bool exceeds = product != null && qty > available;
-    final bool disabled = product == null || qty <= 0 || exceeds || _isSubmitting;
+    final bool disabled =
+        product == null || qty <= 0 || exceeds || _isSubmitting;
 
     return BentoCard(
       key: const ValueKey('form_issue'),
@@ -950,7 +1002,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     final int qty = int.tryParse(_damageQtyCtrl.text.trim()) ?? 0;
     final int available = product?.currentStock ?? 0;
     final bool exceeds = product != null && qty > available;
-    final bool disabled = product == null || qty <= 0 || exceeds || _isSubmitting;
+    final bool disabled =
+        product == null || qty <= 0 || exceeds || _isSubmitting;
 
     return BentoCard(
       key: const ValueKey('form_damage'),
@@ -1162,6 +1215,15 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
         required ProductModel? product,
         required bool isMobile,
       }) {
+    final String? selectedProjId = _selectedReturnProjectId;
+    final ProjectModel? selectedProj =
+    _projectService.findById(selectedProjId);
+    final List<ProductModel> returnableProducts = selectedProjId != null
+        ? _getProductsForProject(selectedProjId)
+        : _service.products;
+    final bool projectHasNoItems =
+        selectedProj != null && returnableProducts.isEmpty;
+
     final int totalIssued =
         int.tryParse(_returnTotalIssuedCtrl.text.trim()) ?? 0;
     final int damagedCount =
@@ -1227,12 +1289,68 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             selectedProjectId: _selectedReturnProjectId,
             controller: _returnProjectCtrl,
             focusNode: _returnProjectFocusNode,
-            showAddButton: true,
+            showAddButton: false,
             targetMode: _OperationMode.projectReturn,
             onProjectChanged: (proj) {
-              setState(() => _selectedReturnProjectId = proj?.id);
+              setState(() {
+                final String? newId = proj?.id;
+                if (_selectedReturnProjectId != newId) {
+                  _selectedReturnProjectId = newId;
+                  // Reset previously picked SKU so only valid items for this project can be returned
+                  _returnProductId = null;
+                  _returnSkuCtrl.clear();
+                  _returnTotalIssuedCtrl.clear();
+                }
+              });
             },
           ),
+          if (selectedProj != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: projectHasNoItems
+                    ? palette.amberPillBg
+                    : InvPalette.primaryIndigoSoft,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: (projectHasNoItems
+                      ? palette.amberPillText
+                      : InvPalette.primaryIndigo)
+                      .withValues(alpha: 0.28),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    projectHasNoItems
+                        ? Icons.info_outline_rounded
+                        : Icons.filter_list_rounded,
+                    size: 15,
+                    color: projectHasNoItems
+                        ? palette.amberPillText
+                        : InvPalette.primaryIndigo,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      projectHasNoItems
+                          ? 'No materials have been issued to "${selectedProj.name}" yet.'
+                          : 'Showing ${returnableProducts.length} material(s) issued to "${selectedProj.name}".',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: projectHasNoItems
+                            ? palette.amberPillText
+                            : InvPalette.primaryIndigo,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 22),
 
           _buildSectionLabel(palette, '2. Returned Material & Condition'),
@@ -1242,10 +1360,26 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             controller: _returnSkuCtrl,
             focusNode: _returnSkuFocusNode,
             labelText: 'Select Material SKU *',
+            availableProducts: returnableProducts,
+            hintText: projectHasNoItems
+                ? 'No issued materials found for this project'
+                : (selectedProj != null
+                ? 'Search materials issued to ${selectedProj.name}...'
+                : 'Search by SKU code, product name, bin or warehouse...'),
+            projectIssuedQtyBuilder: selectedProjId != null
+                ? (prod) => _getProjectIssuedQtyForProduct(selectedProjId, prod)
+                : null,
             onProductSelected: (prod) {
               setState(() {
                 _returnProductId = prod.id;
                 _returnSkuCtrl.text = _formatProductDisplay(prod);
+                if (selectedProjId != null) {
+                  final issuedQty =
+                  _getProjectIssuedQtyForProduct(selectedProjId, prod);
+                  if (issuedQty > 0) {
+                    _returnTotalIssuedCtrl.text = '$issuedQty';
+                  }
+                }
               });
               _returnSkuFocusNode.unfocus();
             },
@@ -2577,8 +2711,11 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     required String labelText,
     required ValueChanged<ProductModel> onProductSelected,
     required VoidCallback onProductCleared,
+    List<ProductModel>? availableProducts,
+    String? hintText,
+    int Function(ProductModel)? projectIssuedQtyBuilder,
   }) {
-    final products = _service.products;
+    final products = availableProducts ?? _service.products;
     final selectedDisplay =
     selectedProduct != null ? _formatProductDisplay(selectedProduct) : '';
 
@@ -2629,7 +2766,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               decoration: _inputDeco(
                 palette,
                 label: labelText,
-                hint: 'Search by SKU code, product name, bin or warehouse...',
+                hint: hintText ??
+                    'Search by SKU code, product name, bin or warehouse...',
                 prefixIcon: Icon(
                   Icons.search_rounded,
                   size: 18,
@@ -2686,6 +2824,10 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                       final p = options.elementAt(index);
                       final bool isSelected =
                           selectedProduct != null && p.id == selectedProduct.id;
+                      final int? projectIssuedQty =
+                      projectIssuedQtyBuilder != null
+                          ? projectIssuedQtyBuilder(p)
+                          : null;
                       final Color stockColor = p.currentStock <= 0
                           ? palette.rosePillText
                           : (p.currentStock <= p.minReorderLevel
@@ -2709,7 +2851,9 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          '${p.warehouseName} • Bin: ${p.binCode}',
+                          projectIssuedQty != null
+                              ? 'Issued to Project: $projectIssuedQty ${p.uom} • ${p.warehouseName} (${p.binCode})'
+                              : '${p.warehouseName} • Bin: ${p.binCode}',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: palette.textSecondary,
@@ -2799,7 +2943,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               controller: textEditingController,
               focusNode: fieldFocusNode,
               onChanged: (val) {
-                if (val.trim().isEmpty && selectedProjectId != null) {
+                if (selectedProjectId != null &&
+                    val.trim().toLowerCase() != selectedDisplay.toLowerCase()) {
                   onProjectChanged(null);
                 } else {
                   setState(() {});

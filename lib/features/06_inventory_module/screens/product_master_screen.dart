@@ -38,7 +38,8 @@ class ProductMasterScreen extends StatefulWidget {
       ErpConfirmPopup.show(
         context,
         title: 'No Products Available',
-        message: 'Add at least one product in Product Master before raising a request.',
+        message:
+        'Add at least one product in Product Master before raising a request.',
         isSuccess: false,
       );
       return;
@@ -92,21 +93,30 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
       _monthFilter = 'All';
       _yearFilter = 'All';
       _currentPage = 0;
-      _resetServiceProductFiltersIfNeeded();
+      _resetServiceProductFiltersIfNeeded(clearSearch: true);
     }
     _wasOnProductTab = isOnProductTab;
   }
 
-  void _resetServiceProductFiltersIfNeeded() {
-    if (_service.productCategoryFilter != 'All' ||
+  void _resetServiceProductFiltersIfNeeded({bool clearSearch = false}) {
+    final bool needsFilterReset = _service.productCategoryFilter != 'All' ||
         _service.productWarehouseFilter != 'All' ||
-        _service.productHealthFilter != 'All') {
+        _service.productHealthFilter != 'All';
+    final bool needsSearchReset =
+        clearSearch && _service.globalSearchQuery.isNotEmpty;
+
+    if (needsFilterReset || needsSearchReset) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _service.updateProductFilters(
-          category: 'All',
-          warehouse: 'All',
-          health: 'All',
-        );
+        if (needsFilterReset) {
+          _service.updateProductFilters(
+            category: 'All',
+            warehouse: 'All',
+            health: 'All',
+          );
+        }
+        if (needsSearchReset && _service.globalSearchQuery.isNotEmpty) {
+          _service.setGlobalSearch('');
+        }
       });
     }
   }
@@ -114,7 +124,9 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
   @override
   void dispose() {
     _service.removeListener(_handleTabNavigation);
-    _resetServiceProductFiltersIfNeeded();
+    _resetServiceProductFiltersIfNeeded(
+      clearSearch: _service.activeTabIndex == 1,
+    );
     super.dispose();
   }
 
@@ -1541,7 +1553,7 @@ class _SmoothFilterDropdownState extends State<_SmoothFilterDropdown> {
 
 // ============================================================================
 // ADD / EDIT SKU PRODUCT FORM MODAL
-// (UNIQUE SKU VALIDATION + CLEAN BASE BIN SELECTOR + ANIMATED CONFIRM POPUP)
+// (UNIQUE SKU & PRODUCT NAME VALIDATION + CLEAN BASE BIN SELECTOR)
 // ============================================================================
 class _ProductFormDialog extends StatefulWidget {
   final InventoryService service;
@@ -1589,6 +1601,18 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
           (p) =>
       p.id != widget.existingProduct?.id &&
           p.skuCode.trim().toUpperCase() == normalized,
+    );
+  }
+
+  bool _isDuplicateProductName(String rawName) {
+    final normalized =
+    rawName.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    if (normalized.isEmpty) return false;
+    return widget.service.products.any(
+          (p) =>
+      p.id != widget.existingProduct?.id &&
+          p.productName.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() ==
+              normalized,
     );
   }
 
@@ -1886,11 +1910,30 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                _buildField(
-                  palette: palette,
+                TextFormField(
                   controller: _nameCtrl,
-                  label: 'Product / Material Description *',
-                  hint: 'e.g. 10K 0603 SMD Resistor / SS-316L Steel Coil',
+                  style: TextStyle(fontSize: 13, color: palette.textPrimary),
+                  validator: (val) {
+                    if (val == null || val.trim().isEmpty) {
+                      return 'Required';
+                    }
+                    if (_isDuplicateProductName(val)) {
+                      return 'Product "${val.trim()}" already exists!';
+                    }
+                    return null;
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Product / Material Description *',
+                    hintText:
+                    'e.g. 10K 0603 SMD Resistor / SS-316L Steel Coil',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -2131,6 +2174,18 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
               return;
             }
 
+            final String cleanName = _nameCtrl.text.trim();
+            if (_isDuplicateProductName(cleanName)) {
+              await ErpConfirmPopup.show(
+                context,
+                title: 'Duplicate Product Name',
+                message:
+                'Product "$cleanName" is already registered under another SKU. Please enter a unique product name.',
+                isSuccess: false,
+              );
+              return;
+            }
+
             final String? validCat = _matchedCategory;
             final WarehouseModel? validWh = _matchedWarehouse;
             if (validCat == null || validWh == null) return;
@@ -2155,7 +2210,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
               id: widget.existingProduct?.id ??
                   'PRD-${DateTime.now().millisecondsSinceEpoch}',
               skuCode: normalizedSku,
-              productName: _nameCtrl.text.trim(),
+              productName: cleanName,
               category: validCat,
               subCategory: enteredSub,
               uom: _uom,
@@ -2379,6 +2434,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
         ? _subCategoryCtrl.text
         : null;
 
+
     return DropdownButtonFormField<String>(
       value: currentVal,
       isExpanded: true,
@@ -2470,6 +2526,8 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
               style: TextStyle(fontSize: 13, color: palette.textPrimary),
               validator: (val) {
                 if (val == null || val.trim().isEmpty) {
+
+
                   return 'Required';
                 }
                 if (_matchedWarehouse == null) {
@@ -2706,6 +2764,10 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
   final _formKey = GlobalKey<FormState>();
 
   late ProductModel _selectedProduct;
+  bool _hasValidProduct = true;
+
+  late TextEditingController _skuSearchCtrl;
+  late FocusNode _skuSearchFocusNode;
   late TextEditingController _reqNoCtrl;
   late TextEditingController _qtyCtrl;
   late TextEditingController _priceCtrl;
@@ -2725,12 +2787,26 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
     return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
   }
 
+  static String _formatProductDisplay(ProductModel p) =>
+      '${p.skuCode} — ${p.productName} (Stock: ${p.currentStock} ${p.uom})';
+
+  static String _priorityLabel(RequestPriority p) => switch (p) {
+    RequestPriority.normal => 'Normal',
+    RequestPriority.urgent => 'Urgent',
+    RequestPriority.critical => 'Critical (Immediate)',
+  };
+
   @override
   void initState() {
     super.initState();
     _selectedProduct =
         widget.preselectedProduct ?? widget.service.products.first;
     _requiredByDate = DateTime.now().add(const Duration(days: 7));
+
+    _skuSearchCtrl = TextEditingController(
+      text: _formatProductDisplay(_selectedProduct),
+    );
+    _skuSearchFocusNode = FocusNode();
 
     _reqNoCtrl = TextEditingController(
       text: widget.service.generateNextRequestNo(),
@@ -2752,6 +2828,8 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
 
   @override
   void dispose() {
+    _skuSearchCtrl.dispose();
+    _skuSearchFocusNode.dispose();
     _reqNoCtrl.dispose();
     _qtyCtrl.dispose();
     _priceCtrl.dispose();
@@ -2774,6 +2852,246 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
         _requiredDateCtrl.text = _formatDate(picked);
       });
     }
+  }
+
+  Widget _buildDownwardSkuSelector(InvPalette palette) {
+    final products = widget.service.products;
+    final selectedDisplay = _formatProductDisplay(_selectedProduct);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return RawAutocomplete<ProductModel>(
+          textEditingController: _skuSearchCtrl,
+          focusNode: _skuSearchFocusNode,
+          optionsViewOpenDirection: OptionsViewOpenDirection.down,
+          displayStringForOption: _formatProductDisplay,
+          optionsBuilder: (TextEditingValue textEditingValue) {
+            final query = textEditingValue.text.trim().toLowerCase();
+            if (query.isEmpty ||
+                (_hasValidProduct &&
+                    query == selectedDisplay.toLowerCase())) {
+              return products;
+            }
+            return products.where((p) {
+              return p.skuCode.toLowerCase().contains(query) ||
+                  p.productName.toLowerCase().contains(query) ||
+                  p.warehouseName.toLowerCase().contains(query) ||
+                  p.binCode.toLowerCase().contains(query);
+            });
+          },
+          onSelected: (ProductModel prod) {
+            setState(() {
+              _selectedProduct = prod;
+              _hasValidProduct = true;
+              _skuSearchCtrl.text = _formatProductDisplay(prod);
+              _priceCtrl.text = prod.purchasePrice.toStringAsFixed(0);
+            });
+            _skuSearchFocusNode.unfocus();
+          },
+          fieldViewBuilder: (
+              context,
+              textEditingController,
+              fieldFocusNode,
+              onFieldSubmitted,
+              ) {
+            return TextFormField(
+              controller: textEditingController,
+              focusNode: fieldFocusNode,
+              onChanged: (val) {
+                final matchesSelected =
+                    val.trim().toLowerCase() == selectedDisplay.toLowerCase();
+                if (_hasValidProduct != matchesSelected) {
+                  setState(() => _hasValidProduct = matchesSelected);
+                }
+              },
+              validator: (_) => _hasValidProduct
+                  ? null
+                  : 'Please select a valid SKU from the list',
+              style: TextStyle(fontSize: 13, color: palette.textPrimary),
+              decoration: InputDecoration(
+                labelText: 'Select Material / SKU *',
+                hintText: 'Search SKU code or product name...',
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (textEditingController.text.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Clear & search SKU',
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: palette.textSecondary,
+                        ),
+                        onPressed: () {
+                          textEditingController.clear();
+                          setState(() => _hasValidProduct = false);
+                          fieldFocusNode.requestFocus();
+                        },
+                      ),
+                    Icon(
+                      Icons.arrow_drop_down_rounded,
+                      color: palette.textSecondary,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
+              ),
+            );
+          },
+          optionsViewBuilder: (context, onSelected, options) {
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Material(
+                  elevation: 8,
+                  color: palette.cardBg,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    width: constraints.maxWidth,
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: ListView.separated(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      shrinkWrap: true,
+                      itemCount: options.length,
+                      separatorBuilder: (_, __) =>
+                          Divider(height: 1, color: palette.border),
+                      itemBuilder: (context, index) {
+                        final p = options.elementAt(index);
+                        final bool isSelected =
+                            _hasValidProduct && p.id == _selectedProduct.id;
+                        return ListTile(
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          selected: isSelected,
+                          selectedTileColor:
+                          InvPalette.primaryIndigo.withValues(alpha: 0.08),
+                          title: Text(
+                            '${p.skuCode} — ${p.productName}',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isSelected
+                                  ? InvPalette.primaryIndigo
+                                  : palette.textPrimary,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${p.warehouseName} • ${p.binCode}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: palette.textSecondary,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Text(
+                            'Stock: ${p.currentStock} ${p.uom}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.currentStock <= 0
+                                  ? palette.rosePillText
+                                  : palette.emeraldPillText,
+                            ),
+                          ),
+                          onTap: () => onSelected(p),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildDownwardPrioritySelector(InvPalette palette) {
+    return PopupMenuButton<RequestPriority>(
+      tooltip: '',
+      initialValue: _priority,
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 4),
+      elevation: 6,
+      color: palette.cardBg,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: palette.border),
+      ),
+      onSelected: (val) => setState(() => _priority = val),
+      itemBuilder: (context) => RequestPriority.values.map((p) {
+        final bool isSelected = p == _priority;
+        return PopupMenuItem<RequestPriority>(
+          value: p,
+          height: 38,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _priorityLabel(p),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                  color: isSelected
+                      ? InvPalette.primaryIndigo
+                      : palette.textPrimary,
+                ),
+              ),
+              if (isSelected)
+                const Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: InvPalette.primaryIndigo,
+                ),
+            ],
+          ),
+        );
+      }).toList(),
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: 'Priority *',
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 12,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                _priorityLabel(_priority),
+                style: TextStyle(fontSize: 13, color: palette.textPrimary),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Icon(
+              Icons.arrow_drop_down_rounded,
+              color: palette.textSecondary,
+              size: 20,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -2833,41 +3151,7 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                DropdownButtonFormField<String>(
-                  value: _selectedProduct.id,
-                  isExpanded: true,
-                  dropdownColor: palette.cardBg,
-                  style: TextStyle(fontSize: 13, color: palette.textPrimary),
-                  decoration: InputDecoration(
-                    labelText: 'Select Material / SKU *',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
-                  ),
-                  items: widget.service.products.map((p) {
-                    return DropdownMenuItem<String>(
-                      value: p.id,
-                      child: Text(
-                        '${p.skuCode} — ${p.productName} (Stock: ${p.currentStock} ${p.uom})',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (id) {
-                    if (id == null) return;
-                    final prod = widget.service.products.firstWhere(
-                          (p) => p.id == id,
-                    );
-                    setState(() {
-                      _selectedProduct = prod;
-                      _priceCtrl.text = prod.purchasePrice.toStringAsFixed(0);
-                    });
-                  },
-                ),
+                _buildDownwardSkuSelector(palette),
                 const SizedBox(height: 12),
                 Row(
                   children: [
@@ -2894,42 +3178,7 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: DropdownButtonFormField<RequestPriority>(
-                        value: _priority,
-                        isExpanded: true,
-                        dropdownColor: palette.cardBg,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: palette.textPrimary,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: 'Priority *',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: RequestPriority.normal,
-                            child: Text('Normal'),
-                          ),
-                          DropdownMenuItem(
-                            value: RequestPriority.urgent,
-                            child: Text('Urgent'),
-                          ),
-                          DropdownMenuItem(
-                            value: RequestPriority.critical,
-                            child: Text('Critical (Immediate)'),
-                          ),
-                        ],
-                        onChanged: (val) {
-                          if (val != null) setState(() => _priority = val);
-                        },
-                      ),
+                      child: _buildDownwardPrioritySelector(palette),
                     ),
                   ],
                 ),
