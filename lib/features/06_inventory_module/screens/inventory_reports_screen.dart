@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../models/inventory_models.dart';
 import '../services/inventory_service.dart';
 import '../theme/inventory_theme.dart';
+import '../theme/erp_confirm_popup.dart';
 
 class InventoryReportsScreen extends StatefulWidget {
   final InventoryService service;
@@ -2060,28 +2061,40 @@ class _InventoryReportsScreenState extends State<InventoryReportsScreen> {
 
       final bytes = excel.save(fileName: fileName);
 
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
+
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            kIsWeb
-                ? 'Excel exported for $_selectedYear: $fileName (Carry-Forward Active)'
-                : 'Excel generated (${bytes?.length ?? 0} bytes). Run in Chrome Web for instant browser download.',
-          ),
-          backgroundColor: InvPalette.emeraldText,
-        ),
+      await ErpConfirmPopup.show(
+        context,
+        title: 'Excel Exported Successfully!',
+        message: kIsWeb
+            ? 'Your $_selectedYear consolidated inventory workbook has been downloaded (Carry-Forward Active).'
+            : 'Excel generated (${bytes?.length ?? 0} bytes). Run in Chrome Web for instant browser download.',
+        isSuccess: true,
+        details: {
+          'File Name': fileName,
+          'Report Year': '$_selectedYear',
+          'Period': _selectedPeriod,
+          'Warehouse': _selectedWarehouse,
+          'Category': _selectedCategory,
+          'Included': '${products.length} SKUs • ${txns.length} Txns',
+        },
       );
     } catch (e) {
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Export error: $e'),
-          backgroundColor: InvPalette.roseText,
-          duration: const Duration(seconds: 5),
-        ),
+      await ErpConfirmPopup.show(
+        context,
+        title: 'Excel Export Failed',
+        message: e.toString().replaceFirst('Exception: ', ''),
+        isSuccess: false,
       );
     } finally {
-      if (mounted) {
+      if (mounted && _isExporting) {
         setState(() => _isExporting = false);
       }
     }

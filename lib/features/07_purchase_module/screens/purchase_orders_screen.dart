@@ -1537,6 +1537,19 @@ class _CreatePurchaseOrderDialogState
     return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
   }
 
+  bool _isValidProductUrl(String raw) {
+    final val = raw.trim();
+    if (val.isEmpty || val.contains(' ')) return false;
+    final uri = Uri.tryParse(val);
+    if (uri == null || !uri.hasScheme || !uri.hasAuthority) return false;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+    final host = uri.host;
+    if (host.isEmpty || !host.contains('.') || host.startsWith('.') || host.endsWith('.')) {
+      return false;
+    }
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1550,21 +1563,12 @@ class _CreatePurchaseOrderDialogState
     _arrivalDate =
         req?.requiredByDate ?? DateTime.now().add(const Duration(days: 5));
 
-    final double basePrice =
-        req?.estimatedUnitPrice ?? prod?.purchasePrice ?? 0;
-    final int baseQty = req?.requestedQty ??
-        (prod != null
-            ? ((prod.minReorderLevel - prod.currentStock) > 0
-            ? (prod.minReorderLevel - prod.currentStock)
-            : 10)
-            : 10);
+    final int? baseQty = req?.requestedQty;
 
-    _qtyCtrl = TextEditingController(text: '$baseQty');
-    _popPriceCtrl = TextEditingController(text: basePrice.toStringAsFixed(0));
-    _onlinePriceCtrl = TextEditingController(
-      text: basePrice.toStringAsFixed(0),
-    );
-    _costCtrl = TextEditingController(text: basePrice.toStringAsFixed(0));
+    _qtyCtrl = TextEditingController(text: baseQty != null ? '$baseQty' : '');
+    _popPriceCtrl = TextEditingController();
+    _onlinePriceCtrl = TextEditingController();
+    _costCtrl = TextEditingController();
     _storeCtrl = TextEditingController();
     _linkCtrl = TextEditingController();
     _recipientCtrl = TextEditingController(text: req?.requestedBy ?? '');
@@ -1708,10 +1712,6 @@ class _CreatePurchaseOrderDialogState
                     onSelected: (p) {
                       setState(() {
                         _selectedProduct = p;
-                        _popPriceCtrl.text = p.purchasePrice.toStringAsFixed(0);
-                        _onlinePriceCtrl.text =
-                            p.purchasePrice.toStringAsFixed(0);
-                        _costCtrl.text = p.purchasePrice.toStringAsFixed(0);
                       });
                     },
                   ),
@@ -1773,6 +1773,7 @@ class _CreatePurchaseOrderDialogState
                         ),
                         decoration: InputDecoration(
                           labelText: 'POP Price (₹)',
+                          hintText: 'Enter POP price',
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -1796,6 +1797,7 @@ class _CreatePurchaseOrderDialogState
                         ),
                         decoration: InputDecoration(
                           labelText: 'Online Price (₹)',
+                          hintText: 'Enter online price',
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -1816,7 +1818,7 @@ class _CreatePurchaseOrderDialogState
                         onChanged: (_) => setState(() {}),
                         validator: (v) {
                           final n = double.tryParse(v?.trim() ?? '');
-                          if (n == null || n < 0) return 'Invalid cost';
+                          if (n == null || n <= 0) return 'Enter valid cost';
                           return null;
                         },
                         style: TextStyle(
@@ -1825,6 +1827,7 @@ class _CreatePurchaseOrderDialogState
                         ),
                         decoration: InputDecoration(
                           labelText: 'Final Unit Cost (₹) *',
+                          hintText: 'Enter unit cost',
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -1848,6 +1851,7 @@ class _CreatePurchaseOrderDialogState
                         ),
                         decoration: InputDecoration(
                           labelText: 'Quantity ($uom) *',
+                          hintText: 'Enter quantity',
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -1894,7 +1898,7 @@ class _CreatePurchaseOrderDialogState
                 const SizedBox(height: 12),
 
                 // OFFLINE -> Select Vendor (No Product Link)
-                // ONLINE  -> Company/Store Name + Mandatory Product Link
+                // ONLINE  -> Company/Store Name + Mandatory Valid Product Link
                 if (_mode == PurchaseMode.popOffline)
                   ListenableBuilder(
                     listenable: widget.service,
@@ -2003,13 +2007,21 @@ class _CreatePurchaseOrderDialogState
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _linkCtrl,
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Product link is required for online purchase'
-                        : null,
+                    keyboardType: TextInputType.url,
+                    validator: (v) {
+                      final val = (v ?? '').trim();
+                      if (val.isEmpty) {
+                        return 'Product link is required for online purchase';
+                      }
+                      if (!_isValidProductUrl(val)) {
+                        return 'Enter a valid URL (e.g. https://amazon.in/...)';
+                      }
+                      return null;
+                    },
                     style: TextStyle(fontSize: 13, color: palette.textPrimary),
                     decoration: InputDecoration(
                       labelText: 'Product Link *',
-                      hintText: 'https://...',
+                      hintText: 'https://www.amazon.in/...',
                       prefixIcon: Icon(
                         Icons.link_rounded,
                         size: 18,

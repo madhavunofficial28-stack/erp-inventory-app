@@ -7,23 +7,70 @@ import '../theme/erp_confirm_popup.dart';
 
 enum _ExpiryState { none, expired, expiringSoon, valid }
 
+const List<String> _kMonthLabels = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+String _formatDisplayDate(DateTime date) {
+  final d = date.day.toString().padLeft(2, '0');
+  return '$d ${_kMonthLabels[date.month - 1]} ${date.year}';
+}
+
+String _normalizeName(String raw) =>
+    raw.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+InputDecoration _erpInputDecoration({
+  required String labelText,
+  String? hintText,
+  String? prefixText,
+  TextStyle? prefixStyle,
+  String? helperText,
+  TextStyle? helperStyle,
+  Widget? prefixIcon,
+  Widget? suffixIcon,
+}) {
+  return InputDecoration(
+    labelText: labelText,
+    hintText: hintText,
+    prefixText: prefixText,
+    prefixStyle: prefixStyle,
+    helperText: helperText,
+    helperStyle: helperStyle,
+    prefixIcon: prefixIcon,
+    suffixIcon: suffixIcon,
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+  );
+}
+
 class ProductMasterScreen extends StatefulWidget {
   final InventoryService service;
 
   const ProductMasterScreen({super.key, required this.service});
 
   /// Reusable static modal launcher to Add or Edit an SKU Product from any screen
-  static void showProductFormModal(
+  static Future<ProductModel?> showProductFormModal(
       BuildContext context,
       InventoryService service, {
         ProductModel? existingProduct,
+        String? prefillProductName,
+        String? prefillUom,
+        double? prefillPurchasePrice,
+        bool lockOpeningStockToZero = false,
+        bool skipSuccessPopup = false,
       }) {
-    showDialog(
+    return showDialog<ProductModel>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => _ProductFormDialog(
         service: service,
         existingProduct: existingProduct,
+        prefillProductName: prefillProductName,
+        prefillUom: prefillUom,
+        prefillPurchasePrice: prefillPurchasePrice,
+        lockOpeningStockToZero: lockOpeningStockToZero,
+        skipSuccessPopup: skipSuccessPopup,
       ),
     );
   }
@@ -61,10 +108,6 @@ class ProductMasterScreen extends StatefulWidget {
 
 class _ProductMasterScreenState extends State<ProductMasterScreen> {
   static const int _expiryWarningDays = 30;
-  static const List<String> _monthLabels = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
 
   int _currentPage = 0;
   int _rowsPerPage = 8;
@@ -79,8 +122,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
   @override
   void initState() {
     super.initState();
-    _monthFilter = 'All';
-    _yearFilter = 'All';
     _wasOnProductTab = _service.activeTabIndex == 1;
     _service.addListener(_handleTabNavigation);
   }
@@ -146,11 +187,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
     return _ExpiryState.valid;
   }
 
-  static String _formatExpiryDate(DateTime date) {
-    final d = date.day.toString().padLeft(2, '0');
-    return '$d ${_monthLabels[date.month - 1]} ${date.year}';
-  }
-
   List<String> _getYearFilterItems() {
     final years = <int>{
       DateTime.now().year,
@@ -169,7 +205,7 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
     _yearFilter == 'All' ? null : int.tryParse(_yearFilter);
     final int? targetMonth = _monthFilter == 'All'
         ? null
-        : (_monthLabels.indexOf(_monthFilter) + 1);
+        : (_kMonthLabels.indexOf(_monthFilter) + 1);
 
     bool matchesDate(DateTime dt) {
       final yearOk = targetYear == null || dt.year == targetYear;
@@ -213,31 +249,24 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
 
       final matchesWh = whFilter == 'All' || item.warehouseName == whFilter;
 
-      bool matchesHealth = true;
-      if (healthFilter == 'In Stock') {
-        matchesHealth = item.health == StockHealth.inStock;
-      } else if (healthFilter == 'Low Stock') {
-        matchesHealth = item.health == StockHealth.lowStock;
-      } else if (healthFilter == 'Out of Stock') {
-        matchesHealth = item.health == StockHealth.outOfStock;
-      } else if (healthFilter == 'Low & Out') {
-        matchesHealth = item.health != StockHealth.inStock;
-      }
+      final bool matchesHealth = switch (healthFilter) {
+        'In Stock' => item.health == StockHealth.inStock,
+        'Low Stock' => item.health == StockHealth.lowStock,
+        'Out of Stock' => item.health == StockHealth.outOfStock,
+        'Low & Out' => item.health != StockHealth.inStock,
+        _ => true,
+      };
 
       final expState = _getExpiryState(item.expiryDate);
-      bool matchesExpiry = true;
-      if (_expiryFilter == 'Expired') {
-        matchesExpiry = expState == _ExpiryState.expired;
-      } else if (_expiryFilter == 'Expiring Soon') {
-        matchesExpiry = expState == _ExpiryState.expiringSoon;
-      } else if (_expiryFilter == 'Expired & Soon') {
-        matchesExpiry = expState == _ExpiryState.expired ||
-            expState == _ExpiryState.expiringSoon;
-      } else if (_expiryFilter == 'Valid') {
-        matchesExpiry = expState == _ExpiryState.valid;
-      } else if (_expiryFilter == 'No Expiry') {
-        matchesExpiry = expState == _ExpiryState.none;
-      }
+      final bool matchesExpiry = switch (_expiryFilter) {
+        'Expired' => expState == _ExpiryState.expired,
+        'Expiring Soon' => expState == _ExpiryState.expiringSoon,
+        'Expired & Soon' => expState == _ExpiryState.expired ||
+            expState == _ExpiryState.expiringSoon,
+        'Valid' => expState == _ExpiryState.valid,
+        'No Expiry' => expState == _ExpiryState.none,
+        _ => true,
+      };
 
       return matchesQuery &&
           matchesCat &&
@@ -284,7 +313,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
   Widget build(BuildContext context) {
     final palette = _service.palette;
 
-    // Expiry Alert Counts (across all products)
     final expiredProducts = _service.products
         .where((p) => _getExpiryState(p.expiryDate) == _ExpiryState.expired)
         .toList();
@@ -293,7 +321,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
             (p) => _getExpiryState(p.expiryDate) == _ExpiryState.expiringSoon)
         .toList();
 
-    // Dynamic categories from Category Master + any existing product categories
     final categoryFilterItems = <String>{
       'All',
       ..._service.categoryNames,
@@ -302,7 +329,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
           .where((name) => name.trim().isNotEmpty),
     }.toList();
 
-    // Dependent sub-categories for selected Category filter
     final String activeCat = _service.productCategoryFilter;
     final subCategoryFilterItems = <String>{
       'All',
@@ -320,7 +346,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
       _subCategoryFilter = 'All';
     }
 
-    // Combine predefined warehouses + any manually typed warehouse names
     final warehouseFilterItems = <String>{
       'All',
       ..._service.warehouses.map((w) => w.name),
@@ -329,7 +354,7 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
           .where((name) => name.trim().isNotEmpty),
     }.toList();
 
-    final monthFilterItems = ['All', ..._monthLabels];
+    final monthFilterItems = ['All', ..._kMonthLabels];
     final yearFilterItems = _getYearFilterItems();
     if (!yearFilterItems.contains(_yearFilter)) {
       _yearFilter = 'All';
@@ -337,7 +362,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
 
     final filtered = _getFilteredProducts();
 
-    // Pagination calculation (safe against filter/search changes)
     final int totalItems = filtered.length;
     final int totalPages =
     totalItems == 0 ? 1 : (totalItems / _rowsPerPage).ceil();
@@ -357,7 +381,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Expiry Alerts Banner (shown only when items are expired or expiring within 30 days)
               if (expiredProducts.isNotEmpty ||
                   expiringSoonProducts.isNotEmpty) ...[
                 _buildExpiryAlertBanner(
@@ -367,8 +390,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
                 ),
                 const SizedBox(height: 14),
               ],
-
-              // Multi-Filter Toolbar Card
               BentoCard(
                 palette: palette,
                 padding: const EdgeInsets.all(16),
@@ -378,7 +399,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
                   spacing: 12,
                   runSpacing: 12,
                   children: [
-                    // Left Side: Core Filters
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
@@ -480,8 +500,6 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
                           ),
                       ],
                     ),
-
-                    // Right Side: Month & Year Filters
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
@@ -516,10 +534,7 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
                   ],
                 ),
               ),
-
               const SizedBox(height: 16),
-
-              // Adaptive DataGrid (Web/Desktop) vs Expandable Cards (Mobile)
               if (filtered.isEmpty)
                 BentoCard(
                   palette: palette,
@@ -748,29 +763,20 @@ class _ProductMasterScreenState extends State<ProductMasterScreen> {
 
     final int daysLeft = _daysUntilExpiry(expiryDate)!;
     final _ExpiryState state = _getExpiryState(expiryDate);
-    final String formatted = _formatExpiryDate(expiryDate);
+    final String formatted = _formatDisplayDate(expiryDate);
 
-    late Color pillColor;
-    late String subText;
-
-    switch (state) {
-      case _ExpiryState.expired:
-        pillColor = palette.rosePillText;
-        subText = 'Expired ${daysLeft.abs()}d ago';
-        break;
-      case _ExpiryState.expiringSoon:
-        pillColor = Colors.orange.shade700;
-        subText = daysLeft == 0 ? 'Expires today' : 'In ${daysLeft}d';
-        break;
-      case _ExpiryState.valid:
-        pillColor = palette.emeraldPillText;
-        subText = 'Valid';
-        break;
-      case _ExpiryState.none:
-        pillColor = palette.textMuted;
-        subText = '';
-        break;
-    }
+    final (Color pillColor, String subText) = switch (state) {
+      _ExpiryState.expired => (
+      palette.rosePillText,
+      'Expired ${daysLeft.abs()}d ago',
+      ),
+      _ExpiryState.expiringSoon => (
+      Colors.orange.shade700,
+      daysLeft == 0 ? 'Expires today' : 'In ${daysLeft}d',
+      ),
+      _ExpiryState.valid => (palette.emeraldPillText, 'Valid'),
+      _ExpiryState.none => (palette.textMuted, ''),
+    };
 
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -1553,15 +1559,25 @@ class _SmoothFilterDropdownState extends State<_SmoothFilterDropdown> {
 
 // ============================================================================
 // ADD / EDIT SKU PRODUCT FORM MODAL
-// (UNIQUE SKU & PRODUCT NAME VALIDATION + CLEAN BASE BIN SELECTOR)
+// (LIVE MATCHING PRODUCT LIST + UNIQUE SKU & PRODUCT NAME VALIDATION)
 // ============================================================================
 class _ProductFormDialog extends StatefulWidget {
   final InventoryService service;
   final ProductModel? existingProduct;
+  final String? prefillProductName;
+  final String? prefillUom;
+  final double? prefillPurchasePrice;
+  final bool lockOpeningStockToZero;
+  final bool skipSuccessPopup;
 
   const _ProductFormDialog({
     required this.service,
     this.existingProduct,
+    this.prefillProductName,
+    this.prefillUom,
+    this.prefillPurchasePrice,
+    this.lockOpeningStockToZero = false,
+    this.skipSuccessPopup = false,
   });
 
   @override
@@ -1591,7 +1607,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
   bool _isSubmitting = false;
 
   bool get _isEdit => widget.existingProduct != null;
-
   List<String> get _allCategoryNames => widget.service.categoryNames;
 
   bool _isDuplicateSku(String rawSku) {
@@ -1604,16 +1619,38 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     );
   }
 
-  bool _isDuplicateProductName(String rawName) {
-    final normalized =
-    rawName.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
-    if (normalized.isEmpty) return false;
-    return widget.service.products.any(
-          (p) =>
-      p.id != widget.existingProduct?.id &&
-          p.productName.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() ==
-              normalized,
-    );
+  ProductModel? _findDuplicateProductByName(String rawName) {
+    final normalized = _normalizeName(rawName);
+    if (normalized.isEmpty) return null;
+    for (final p in widget.service.products) {
+      if (p.id == widget.existingProduct?.id) continue;
+      if (_normalizeName(p.productName) == normalized) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  List<ProductModel> _findSimilarProductsByName(String rawName) {
+    final query = _normalizeName(rawName);
+    if (query.isEmpty) return const [];
+
+    final matches = widget.service.products.where((p) {
+      if (p.id == widget.existingProduct?.id) return false;
+      final normalizedProd = _normalizeName(p.productName);
+      return normalizedProd.contains(query) || query.contains(normalizedProd);
+    }).toList();
+
+    matches.sort((a, b) {
+      final na = _normalizeName(a.productName);
+      final nb = _normalizeName(b.productName);
+      final aExact = na == query ? 0 : (na.startsWith(query) ? 1 : 2);
+      final bExact = nb == query ? 0 : (nb.startsWith(query) ? 1 : 2);
+      if (aExact != bExact) return aExact.compareTo(bExact);
+      return na.compareTo(nb);
+    });
+
+    return matches;
   }
 
   String _generateUniqueAutoSku() {
@@ -1631,9 +1668,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     final entered = _categoryCtrl.text.trim().toLowerCase();
     if (entered.isEmpty) return null;
     for (final cat in _allCategoryNames) {
-      if (cat.toLowerCase() == entered) {
-        return cat;
-      }
+      if (cat.toLowerCase() == entered) return cat;
     }
     return null;
   }
@@ -1666,20 +1701,10 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
 
   String _composeFinalBinCode() {
     final base = _binCtrl.text.trim();
-    final box = _boxSuffixCtrl.text
-        .trim()
-        .replaceFirst(RegExp(r'^[\s\-/]+'), '');
+    final box =
+    _boxSuffixCtrl.text.trim().replaceFirst(RegExp(r'^[\s\-/]+'), '');
     if (base.isEmpty) return '';
     return box.isEmpty ? base : '$base-$box';
-  }
-
-  static String _formatPickerDate(DateTime date) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    final d = date.day.toString().padLeft(2, '0');
-    return '$d ${months[date.month - 1]} ${date.year}';
   }
 
   @override
@@ -1687,7 +1712,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     super.initState();
     final existing = widget.existingProduct;
 
-    _uom = existing?.uom ?? 'Pcs';
+    _uom = existing?.uom ?? widget.prefillUom ?? 'Pcs';
     _expiryDate = existing?.expiryDate;
 
     String initialBaseBin = '';
@@ -1708,7 +1733,9 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     }
 
     _skuCtrl = TextEditingController(text: existing?.skuCode ?? '');
-    _nameCtrl = TextEditingController(text: existing?.productName ?? '');
+    _nameCtrl = TextEditingController(
+      text: existing?.productName ?? widget.prefillProductName ?? '',
+    );
     _categoryCtrl = TextEditingController(text: existing?.category ?? '');
     _categoryFocusNode = FocusNode();
     _subCategoryCtrl = TextEditingController(
@@ -1721,7 +1748,12 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     _binCtrl = TextEditingController(text: initialBaseBin);
     _boxSuffixCtrl = TextEditingController(text: initialBoxSuffix);
     _buyCtrl = TextEditingController(
-      text: existing != null ? existing.purchasePrice.toStringAsFixed(0) : '250',
+      text: existing != null
+          ? existing.purchasePrice.toStringAsFixed(0)
+          : (widget.prefillPurchasePrice != null &&
+          widget.prefillPurchasePrice! > 0
+          ? widget.prefillPurchasePrice!.toStringAsFixed(0)
+          : '250'),
     );
     _sellCtrl = TextEditingController(
       text: existing != null ? existing.sellingPrice.toStringAsFixed(0) : '340',
@@ -1730,10 +1762,12 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
       text: existing != null ? existing.minReorderLevel.toString() : '25',
     );
     _stockCtrl = TextEditingController(
-      text: existing != null ? existing.currentStock.toString() : '100',
+      text: existing != null
+          ? existing.currentStock.toString()
+          : (widget.lockOpeningStockToZero ? '0' : '100'),
     );
     _expiryCtrl = TextEditingController(
-      text: _expiryDate != null ? _formatPickerDate(_expiryDate!) : '',
+      text: _expiryDate != null ? _formatDisplayDate(_expiryDate!) : '',
     );
   }
 
@@ -1758,18 +1792,196 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
 
   Future<void> _pickExpiryDate() async {
     final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = (_expiryDate != null && !_expiryDate!.isBefore(today))
+        ? _expiryDate!
+        : now.add(const Duration(days: 180));
+
     final picked = await showDatePicker(
       context: context,
-      initialDate: _expiryDate ?? now.add(const Duration(days: 180)),
-      firstDate: DateTime(2020),
+      initialDate: initial,
+      firstDate: today,
       lastDate: DateTime(2040),
     );
     if (picked != null) {
       setState(() {
         _expiryDate = picked;
-        _expiryCtrl.text = _formatPickerDate(picked);
+        _expiryCtrl.text = _formatDisplayDate(picked);
       });
     }
+  }
+
+  Widget _buildLiveMatchingProductsBox(
+      InvPalette palette,
+      List<ProductModel> matches,
+      ProductModel? exactMatch,
+      ) {
+    final bool hasExact = exactMatch != null;
+    final Color borderColor = hasExact
+        ? palette.rosePillText.withValues(alpha: 0.55)
+        : palette.border;
+    final Color headerBg = hasExact
+        ? palette.rosePillText.withValues(alpha: 0.10)
+        : palette.cardElevated;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      decoration: BoxDecoration(
+        color: palette.cardBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: headerBg,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(7),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  hasExact
+                      ? Icons.error_outline_rounded
+                      : Icons.info_outline_rounded,
+                  size: 15,
+                  color: hasExact
+                      ? palette.rosePillText
+                      : InvPalette.primaryIndigo,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    hasExact
+                        ? 'Product already exists under SKU: ${exactMatch.skuCode} (Duplicate not allowed)'
+                        : 'Existing matching products (${matches.length}) — verify before registering:',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: hasExact
+                          ? palette.rosePillText
+                          : palette.textSecondary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 135),
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: matches.length,
+              separatorBuilder: (_, __) =>
+                  Divider(height: 1, color: palette.border),
+              itemBuilder: (context, index) {
+                final item = matches[index];
+                final bool isExactRow = exactMatch?.id == item.id;
+                return Container(
+                  color: isExactRow
+                      ? palette.rosePillText.withValues(alpha: 0.06)
+                      : Colors.transparent,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    item.productName,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: isExactRow
+                                          ? palette.rosePillText
+                                          : palette.textPrimary,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (isExactRow) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: palette.rosePillText
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      'EXACT MATCH',
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: palette.rosePillText,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${item.category} • ${item.warehouseName} (${item.binCode})',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: palette.textSecondary,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            item.skuCode,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: InvPalette.primaryIndigo,
+                            ),
+                          ),
+                          Text(
+                            'Stock: ${item.currentStock} ${item.uom}',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: item.currentStock <= 0
+                                  ? palette.rosePillText
+                                  : palette.emeraldPillText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1778,6 +1990,11 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     final double buy = double.tryParse(_buyCtrl.text.trim()) ?? 0;
     final double sell = double.tryParse(_sellCtrl.text.trim()) ?? 0;
     final double marginPct = buy > 0 ? ((sell - buy) / buy) * 100 : 0;
+
+    final ProductModel? exactNameMatch =
+    _findDuplicateProductByName(_nameCtrl.text);
+    final List<ProductModel> matchingProducts =
+    _findSimilarProductsByName(_nameCtrl.text);
 
     final String? matchedCat = _matchedCategory;
     final List<String> availableSubCategories = matchedCat != null
@@ -1794,6 +2011,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     final WarehouseModel? matchedWh = _matchedWarehouse;
     final List<String> availableBins = _cleanBinsForWarehouse(matchedWh);
     final bool hasSelectedBin = availableBins.contains(_binCtrl.text);
+    final bool isStockLocked = !_isEdit && widget.lockOpeningStockToZero;
 
     return AlertDialog(
       backgroundColor: palette.cardBg,
@@ -1854,6 +2072,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                       flex: 3,
                       child: TextFormField(
                         controller: _skuCtrl,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         style: TextStyle(
                           fontSize: 13,
                           color: palette.textPrimary,
@@ -1868,7 +2087,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                           }
                           return null;
                         },
-                        decoration: InputDecoration(
+                        decoration: _erpInputDecoration(
                           labelText: 'SKU Code *',
                           hintText: 'e.g. SKU-RM-1042',
                           suffixIcon: !_isEdit
@@ -1886,13 +2105,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                             },
                           )
                               : null,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
                         ),
                       ),
                     ),
@@ -1912,42 +2124,51 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _nameCtrl,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  onChanged: (_) => setState(() {}),
                   style: TextStyle(fontSize: 13, color: palette.textPrimary),
                   validator: (val) {
                     if (val == null || val.trim().isEmpty) {
                       return 'Required';
                     }
-                    if (_isDuplicateProductName(val)) {
-                      return 'Product "${val.trim()}" already exists!';
+                    final dup = _findDuplicateProductByName(val);
+                    if (dup != null) {
+                      return 'Already registered under SKU "${dup.skuCode}"!';
                     }
                     return null;
                   },
-                  decoration: InputDecoration(
+                  decoration: _erpInputDecoration(
                     labelText: 'Product / Material Description *',
                     hintText:
                     'e.g. 10K 0603 SMD Resistor / SS-316L Steel Coil',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
                   ),
                 ),
+                if (matchingProducts.isNotEmpty)
+                  _buildLiveMatchingProductsBox(
+                    palette,
+                    matchingProducts,
+                    exactNameMatch,
+                  ),
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: _buildCategoryAutocomplete(palette),
-                    ),
+                    Expanded(child: _buildCategoryAutocomplete(palette)),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: _buildSubCategorySelectorField(
+                      child: _buildDependentDropdown(
                         palette: palette,
-                        matchedCat: matchedCat,
-                        availableSubCategories: availableSubCategories,
+                        label: 'Sub-Category *',
+                        parentSelected: matchedCat != null,
+                        parentMissingHint: 'Select category first',
+                        parentMissingError: 'Select valid category first',
+                        emptyHint: 'No sub-categories found',
+                        emptyError: 'Add sub-category first',
+                        selectHint: 'Select Sub-Category',
+                        items: availableSubCategories,
+                        currentValue: _subCategoryCtrl.text,
+                        onChanged: (val) =>
+                            setState(() => _subCategoryCtrl.text = val ?? ''),
                       ),
                     ),
                   ],
@@ -1956,15 +2177,22 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: _buildWarehouseAutocomplete(palette),
-                    ),
+                    Expanded(child: _buildWarehouseAutocomplete(palette)),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: _buildBinSelectorField(
+                      child: _buildDependentDropdown(
                         palette: palette,
-                        matchedWh: matchedWh,
-                        availableBins: availableBins,
+                        label: 'Assigned Rack Bin *',
+                        parentSelected: matchedWh != null,
+                        parentMissingHint: 'Select warehouse first',
+                        parentMissingError: 'Select valid warehouse first',
+                        emptyHint: 'No rack bins found',
+                        emptyError: 'Add rack bin in warehouse first',
+                        selectHint: 'Select Rack Bin (e.g. L1-S1)',
+                        items: availableBins,
+                        currentValue: _binCtrl.text,
+                        onChanged: (val) =>
+                            setState(() => _binCtrl.text = val ?? ''),
                       ),
                     ),
                   ],
@@ -1975,7 +2203,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                     controller: _boxSuffixCtrl,
                     onChanged: (_) => setState(() {}),
                     style: TextStyle(fontSize: 13, color: palette.textPrimary),
-                    decoration: InputDecoration(
+                    decoration: _erpInputDecoration(
                       labelText: 'Box / Sub-Location Name (Optional)',
                       hintText: 'e.g. BOX-1-C-01, BOX-3, Shelf-A',
                       prefixText: '${_binCtrl.text.trim()}-',
@@ -1989,13 +2217,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         color: palette.emeraldPillText,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
                       ),
                     ),
                   ),
@@ -2062,6 +2283,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                 ),
                 const SizedBox(height: 12),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: _buildField(
@@ -2080,8 +2302,12 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                         label: _isEdit
                             ? 'Current Bin Stock *'
                             : 'Opening Stock Balance *',
-                        hint: '100',
+                        hint: isStockLocked ? '0' : '100',
                         isNumeric: true,
+                        readOnly: isStockLocked,
+                        helperText: isStockLocked
+                            ? 'PO delivery qty will be added automatically'
+                            : null,
                       ),
                     ),
                   ],
@@ -2092,7 +2318,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                   readOnly: true,
                   onTap: _pickExpiryDate,
                   style: TextStyle(fontSize: 13, color: palette.textPrimary),
-                  decoration: InputDecoration(
+                  decoration: _erpInputDecoration(
                     labelText: 'Expiry Date (Optional)',
                     hintText: 'Select expiry date if applicable',
                     prefixIcon: Icon(
@@ -2116,13 +2342,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                       },
                     )
                         : null,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
                   ),
                 ),
               ],
@@ -2156,44 +2375,16 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                 ? (_isEdit ? 'Saving...' : 'Registering...')
                 : (_isEdit ? 'Save SKU Changes' : 'Register SKU'),
           ),
-          onPressed: _isSubmitting
+          onPressed: (_isSubmitting || exactNameMatch != null)
               ? null
               : () async {
             if (!_formKey.currentState!.validate()) return;
-
-            final String normalizedSku =
-            _skuCtrl.text.trim().toUpperCase();
-            if (_isDuplicateSku(normalizedSku)) {
-              await ErpConfirmPopup.show(
-                context,
-                title: 'Duplicate SKU Code',
-                message:
-                'SKU "$normalizedSku" already exists. Please use a unique SKU code.',
-                isSuccess: false,
-              );
-              return;
-            }
-
-            final String cleanName = _nameCtrl.text.trim();
-            if (_isDuplicateProductName(cleanName)) {
-              await ErpConfirmPopup.show(
-                context,
-                title: 'Duplicate Product Name',
-                message:
-                'Product "$cleanName" is already registered under another SKU. Please enter a unique product name.',
-                isSuccess: false,
-              );
-              return;
-            }
 
             final String? validCat = _matchedCategory;
             final WarehouseModel? validWh = _matchedWarehouse;
             if (validCat == null || validWh == null) return;
 
-            final String enteredSub = _subCategoryCtrl.text.trim();
             final String baseBin = _binCtrl.text.trim();
-            final String finalBinCode = _composeFinalBinCode();
-
             BinLocationModel? validBin;
             for (final b in validWh.bins) {
               if (InventoryService.matchesBinGroup(
@@ -2209,25 +2400,48 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
             final product = ProductModel(
               id: widget.existingProduct?.id ??
                   'PRD-${DateTime.now().millisecondsSinceEpoch}',
-              skuCode: normalizedSku,
-              productName: cleanName,
+              skuCode: _skuCtrl.text.trim().toUpperCase(),
+              productName: _nameCtrl.text
+                  .trim()
+                  .replaceAll(RegExp(r'\s+'), ' '),
               category: validCat,
-              subCategory: enteredSub,
+              subCategory: _subCategoryCtrl.text.trim(),
               uom: _uom,
               warehouseId: validWh.id,
               warehouseName: validWh.name,
               binId: validBin.id,
-              binCode: finalBinCode,
-              purchasePrice: double.tryParse(_buyCtrl.text.trim()) ?? 0.0,
-              sellingPrice: double.tryParse(_sellCtrl.text.trim()) ?? 0.0,
+              binCode: _composeFinalBinCode(),
+              purchasePrice:
+              double.tryParse(_buyCtrl.text.trim()) ?? 0.0,
+              sellingPrice:
+              double.tryParse(_sellCtrl.text.trim()) ?? 0.0,
               minReorderLevel:
               int.tryParse(_reorderCtrl.text.trim()) ?? 10,
               currentStock: int.tryParse(_stockCtrl.text.trim()) ?? 0,
               expiryDate: _expiryDate,
             );
 
-            await widget.service.saveProduct(product, isEdit: _isEdit);
+            final result = await widget.service.saveProduct(
+              product,
+              isEdit: _isEdit,
+            );
             if (!context.mounted) return;
+
+            if (!result.success) {
+              setState(() => _isSubmitting = false);
+              await ErpConfirmPopup.show(
+                context,
+                title: 'Duplicate / Save Failed',
+                message: result.message,
+                isSuccess: false,
+              );
+              return;
+            }
+
+            if (widget.skipSuccessPopup) {
+              Navigator.pop(context, product);
+              return;
+            }
 
             await ErpConfirmPopup.popAndShow(
               context,
@@ -2237,8 +2451,10 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                   : '${product.productName} has been added to Product Master.',
               details: {
                 'SKU Code': product.skuCode,
-                'Category': '${product.category} (${product.subCategory})',
-                'Location': '${product.warehouseName} • ${product.binCode}',
+                'Category':
+                '${product.category} (${product.subCategory})',
+                'Location':
+                '${product.warehouseName} • ${product.binCode}',
                 'Stock': '${product.currentStock} ${product.uom}',
               },
             );
@@ -2259,9 +2475,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
           displayStringForOption: (String cat) => cat,
           optionsBuilder: (TextEditingValue textEditingValue) {
             final query = textEditingValue.text.trim().toLowerCase();
-            if (query.isEmpty) {
-              return categories;
-            }
+            if (query.isEmpty) return categories;
             return categories.where((cat) {
               if (cat.toLowerCase().contains(query)) return true;
               final subs = widget.service.getSubCategories(cat);
@@ -2301,15 +2515,13 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
               },
               style: TextStyle(fontSize: 13, color: palette.textPrimary),
               validator: (val) {
-                if (val == null || val.trim().isEmpty) {
-                  return 'Required';
-                }
+                if (val == null || val.trim().isEmpty) return 'Required';
                 if (_matchedCategory == null) {
                   return 'Select a created category';
                 }
                 return null;
               },
-              decoration: InputDecoration(
+              decoration: _erpInputDecoration(
                 labelText: 'Category *',
                 hintText: categories.isEmpty
                     ? 'Create category first'
@@ -2317,13 +2529,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                 suffixIcon: Icon(
                   Icons.arrow_drop_down_rounded,
                   color: palette.textSecondary,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
                 ),
               ),
             );
@@ -2386,90 +2591,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     );
   }
 
-  Widget _buildSubCategorySelectorField({
-    required InvPalette palette,
-    required String? matchedCat,
-    required List<String> availableSubCategories,
-  }) {
-    if (matchedCat == null) {
-      return DropdownButtonFormField<String>(
-        value: null,
-        isExpanded: true,
-        items: const [],
-        onChanged: null,
-        validator: (_) => 'Select valid category first',
-        decoration: InputDecoration(
-          labelText: 'Sub-Category *',
-          hintText: 'Select category first',
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 12,
-          ),
-        ),
-      );
-    }
-
-    if (availableSubCategories.isEmpty) {
-      return DropdownButtonFormField<String>(
-        value: null,
-        isExpanded: true,
-        items: const [],
-        onChanged: null,
-        validator: (_) => 'Add sub-category first',
-        decoration: InputDecoration(
-          labelText: 'Sub-Category *',
-          hintText: 'No sub-categories found',
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 12,
-          ),
-        ),
-      );
-    }
-
-    final String? currentVal =
-    availableSubCategories.contains(_subCategoryCtrl.text)
-        ? _subCategoryCtrl.text
-        : null;
-
-
-    return DropdownButtonFormField<String>(
-      value: currentVal,
-      isExpanded: true,
-      dropdownColor: palette.cardBg,
-      style: TextStyle(fontSize: 13, color: palette.textPrimary),
-      hint: Text(
-        'Select Sub-Category',
-        style: TextStyle(fontSize: 13, color: palette.textSecondary),
-      ),
-      validator: (val) =>
-      (val == null || val.trim().isEmpty) ? 'Required' : null,
-      decoration: InputDecoration(
-        labelText: 'Sub-Category *',
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 12,
-        ),
-      ),
-      items: availableSubCategories
-          .map(
-            (sub) => DropdownMenuItem<String>(
-          value: sub,
-          child: Text(sub),
-        ),
-      )
-          .toList(),
-      onChanged: (val) {
-        setState(() {
-          _subCategoryCtrl.text = val ?? '';
-        });
-      },
-    );
-  }
-
   Widget _buildWarehouseAutocomplete(InvPalette palette) {
     final warehouses = widget.service.warehouses;
 
@@ -2481,9 +2602,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
           displayStringForOption: (WarehouseModel wh) => wh.name,
           optionsBuilder: (TextEditingValue textEditingValue) {
             final query = textEditingValue.text.trim().toLowerCase();
-            if (query.isEmpty) {
-              return warehouses;
-            }
+            if (query.isEmpty) return warehouses;
             return warehouses.where((wh) {
               return wh.name.toLowerCase().contains(query) ||
                   wh.warehouseCode.toLowerCase().contains(query);
@@ -2525,17 +2644,13 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
               },
               style: TextStyle(fontSize: 13, color: palette.textPrimary),
               validator: (val) {
-                if (val == null || val.trim().isEmpty) {
-
-
-                  return 'Required';
-                }
+                if (val == null || val.trim().isEmpty) return 'Required';
                 if (_matchedWarehouse == null) {
                   return 'Select a created warehouse';
                 }
                 return null;
               },
-              decoration: InputDecoration(
+              decoration: _erpInputDecoration(
                 labelText: 'Assigned Warehouse *',
                 hintText: warehouses.isEmpty
                     ? 'Create warehouse first'
@@ -2543,13 +2658,6 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                 suffixIcon: Icon(
                   Icons.arrow_drop_down_rounded,
                   color: palette.textSecondary,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
                 ),
               ),
             );
@@ -2608,84 +2716,51 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     );
   }
 
-  Widget _buildBinSelectorField({
+  Widget _buildDependentDropdown({
     required InvPalette palette,
-    required WarehouseModel? matchedWh,
-    required List<String> availableBins,
+    required String label,
+    required bool parentSelected,
+    required String parentMissingHint,
+    required String parentMissingError,
+    required String emptyHint,
+    required String emptyError,
+    required String selectHint,
+    required List<String> items,
+    required String currentValue,
+    required ValueChanged<String?> onChanged,
   }) {
-    if (matchedWh == null) {
+    if (!parentSelected || items.isEmpty) {
       return DropdownButtonFormField<String>(
         value: null,
         isExpanded: true,
         items: const [],
         onChanged: null,
-        validator: (_) => 'Select valid warehouse first',
-        decoration: InputDecoration(
-          labelText: 'Assigned Rack Bin *',
-          hintText: 'Select warehouse first',
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 12,
-          ),
+        validator: (_) => parentSelected ? emptyError : parentMissingError,
+        decoration: _erpInputDecoration(
+          labelText: label,
+          hintText: parentSelected ? emptyHint : parentMissingHint,
         ),
       );
     }
 
-    if (availableBins.isEmpty) {
-      return DropdownButtonFormField<String>(
-        value: null,
-        isExpanded: true,
-        items: const [],
-        onChanged: null,
-        validator: (_) => 'Add rack bin in warehouse first',
-        decoration: InputDecoration(
-          labelText: 'Assigned Rack Bin *',
-          hintText: 'No rack bins found',
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 12,
-          ),
-        ),
-      );
-    }
-
-    final String? currentVal =
-    availableBins.contains(_binCtrl.text) ? _binCtrl.text : null;
+    final String? safeVal = items.contains(currentValue) ? currentValue : null;
 
     return DropdownButtonFormField<String>(
-      value: currentVal,
+      value: safeVal,
       isExpanded: true,
       dropdownColor: palette.cardBg,
       style: TextStyle(fontSize: 13, color: palette.textPrimary),
       hint: Text(
-        'Select Rack Bin (e.g. L1-S1)',
+        selectHint,
         style: TextStyle(fontSize: 13, color: palette.textSecondary),
       ),
       validator: (val) =>
       (val == null || val.trim().isEmpty) ? 'Required' : null,
-      decoration: InputDecoration(
-        labelText: 'Assigned Rack Bin *',
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 12,
-        ),
-      ),
-      items: availableBins
-          .map(
-            (binCode) => DropdownMenuItem<String>(
-          value: binCode,
-          child: Text(binCode),
-        ),
-      )
+      decoration: _erpInputDecoration(labelText: label),
+      items: items
+          .map((e) => DropdownMenuItem<String>(value: e, child: Text(e)))
           .toList(),
-      onChanged: (val) {
-        setState(() {
-          _binCtrl.text = val ?? '';
-        });
-      },
+      onChanged: onChanged,
     );
   }
 
@@ -2695,22 +2770,29 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     required String label,
     required String hint,
     bool isNumeric = false,
+    bool readOnly = false,
+    String? helperText,
     ValueChanged<String>? onChanged,
   }) {
     return TextFormField(
       controller: controller,
+      readOnly: readOnly,
       keyboardType: isNumeric ? TextInputType.number : TextInputType.text,
       onChanged: onChanged,
-      style: TextStyle(fontSize: 13, color: palette.textPrimary),
+      style: TextStyle(
+        fontSize: 13,
+        color: readOnly ? palette.textSecondary : palette.textPrimary,
+      ),
       validator: (val) =>
       (val == null || val.trim().isEmpty) ? 'Required' : null,
-      decoration: InputDecoration(
+      decoration: _erpInputDecoration(
         labelText: label,
         hintText: hint,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 12,
+        helperText: helperText,
+        helperStyle: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: palette.emeraldPillText,
         ),
       ),
     );
@@ -2728,14 +2810,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
       isExpanded: true,
       dropdownColor: palette.cardBg,
       style: TextStyle(fontSize: 13, color: palette.textPrimary),
-      decoration: InputDecoration(
-        labelText: label,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 12,
-        ),
-      ),
+      decoration: _erpInputDecoration(labelText: label),
       items: items
           .map((e) => DropdownMenuItem(value: e, child: Text(e)))
           .toList(),
@@ -2763,8 +2838,7 @@ class _ProductRequestDialog extends StatefulWidget {
 class _ProductRequestDialogState extends State<_ProductRequestDialog> {
   final _formKey = GlobalKey<FormState>();
 
-  late ProductModel _selectedProduct;
-  bool _hasValidProduct = true;
+  ProductModel? _selectedProduct;
 
   late TextEditingController _skuSearchCtrl;
   late FocusNode _skuSearchFocusNode;
@@ -2779,14 +2853,6 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
   late DateTime _requiredByDate;
   bool _isSubmitting = false;
 
-  static String _formatDate(DateTime dt) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
-  }
-
   static String _formatProductDisplay(ProductModel p) =>
       '${p.skuCode} — ${p.productName} (Stock: ${p.currentStock} ${p.uom})';
 
@@ -2799,29 +2865,28 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
   @override
   void initState() {
     super.initState();
-    _selectedProduct =
-        widget.preselectedProduct ?? widget.service.products.first;
+    _selectedProduct = widget.preselectedProduct;
     _requiredByDate = DateTime.now().add(const Duration(days: 7));
 
     _skuSearchCtrl = TextEditingController(
-      text: _formatProductDisplay(_selectedProduct),
+      text: _selectedProduct != null
+          ? _formatProductDisplay(_selectedProduct!)
+          : '',
     );
     _skuSearchFocusNode = FocusNode();
 
     _reqNoCtrl = TextEditingController(
       text: widget.service.generateNextRequestNo(),
     );
-    final int suggestedQty =
-    (_selectedProduct.minReorderLevel - _selectedProduct.currentStock) > 0
-        ? (_selectedProduct.minReorderLevel - _selectedProduct.currentStock)
-        : 10;
-    _qtyCtrl = TextEditingController(text: '$suggestedQty');
+    _qtyCtrl = TextEditingController();
     _priceCtrl = TextEditingController(
-      text: _selectedProduct.purchasePrice.toStringAsFixed(0),
+      text: (_selectedProduct != null && _selectedProduct!.purchasePrice > 0)
+          ? _selectedProduct!.purchasePrice.toStringAsFixed(0)
+          : '',
     );
     _requestedByCtrl = TextEditingController();
     _requiredDateCtrl = TextEditingController(
-      text: _formatDate(_requiredByDate),
+      text: _formatDisplayDate(_requiredByDate),
     );
     _remarksCtrl = TextEditingController();
   }
@@ -2849,14 +2914,16 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
     if (picked != null) {
       setState(() {
         _requiredByDate = picked;
-        _requiredDateCtrl.text = _formatDate(picked);
+        _requiredDateCtrl.text = _formatDisplayDate(picked);
       });
     }
   }
 
   Widget _buildDownwardSkuSelector(InvPalette palette) {
     final products = widget.service.products;
-    final selectedDisplay = _formatProductDisplay(_selectedProduct);
+    final String? selectedDisplay = _selectedProduct != null
+        ? _formatProductDisplay(_selectedProduct!)
+        : null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -2868,7 +2935,7 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
           optionsBuilder: (TextEditingValue textEditingValue) {
             final query = textEditingValue.text.trim().toLowerCase();
             if (query.isEmpty ||
-                (_hasValidProduct &&
+                (selectedDisplay != null &&
                     query == selectedDisplay.toLowerCase())) {
               return products;
             }
@@ -2882,9 +2949,10 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
           onSelected: (ProductModel prod) {
             setState(() {
               _selectedProduct = prod;
-              _hasValidProduct = true;
               _skuSearchCtrl.text = _formatProductDisplay(prod);
-              _priceCtrl.text = prod.purchasePrice.toStringAsFixed(0);
+              _priceCtrl.text = prod.purchasePrice > 0
+                  ? prod.purchasePrice.toStringAsFixed(0)
+                  : '';
             });
             _skuSearchFocusNode.unfocus();
           },
@@ -2898,17 +2966,20 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
               controller: textEditingController,
               focusNode: fieldFocusNode,
               onChanged: (val) {
-                final matchesSelected =
-                    val.trim().toLowerCase() == selectedDisplay.toLowerCase();
-                if (_hasValidProduct != matchesSelected) {
-                  setState(() => _hasValidProduct = matchesSelected);
+                if (_selectedProduct != null &&
+                    val.trim().toLowerCase() !=
+                        _formatProductDisplay(_selectedProduct!).toLowerCase()) {
+                  setState(() {
+                    _selectedProduct = null;
+                    _priceCtrl.clear();
+                  });
                 }
               },
-              validator: (_) => _hasValidProduct
+              validator: (_) => _selectedProduct != null
                   ? null
                   : 'Please select a valid SKU from the list',
               style: TextStyle(fontSize: 13, color: palette.textPrimary),
-              decoration: InputDecoration(
+              decoration: _erpInputDecoration(
                 labelText: 'Select Material / SKU *',
                 hintText: 'Search SKU code or product name...',
                 suffixIcon: Row(
@@ -2924,7 +2995,10 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                         ),
                         onPressed: () {
                           textEditingController.clear();
-                          setState(() => _hasValidProduct = false);
+                          setState(() {
+                            _selectedProduct = null;
+                            _priceCtrl.clear();
+                          });
                           fieldFocusNode.requestFocus();
                         },
                       ),
@@ -2934,13 +3008,6 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                     ),
                     const SizedBox(width: 4),
                   ],
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
                 ),
               ),
             );
@@ -2969,8 +3036,7 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                           Divider(height: 1, color: palette.border),
                       itemBuilder: (context, index) {
                         final p = options.elementAt(index);
-                        final bool isSelected =
-                            _hasValidProduct && p.id == _selectedProduct.id;
+                        final bool isSelected = _selectedProduct?.id == p.id;
                         return ListTile(
                           dense: true,
                           visualDensity: VisualDensity.compact,
@@ -3063,16 +3129,7 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
         );
       }).toList(),
       child: InputDecorator(
-        decoration: InputDecoration(
-          labelText: 'Priority *',
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-          ),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 12,
-          ),
-        ),
+        decoration: _erpInputDecoration(labelText: 'Priority *'),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -3094,9 +3151,44 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
     );
   }
 
+  Widget _buildReadOnlyInfoTile(
+      InvPalette palette,
+      String label,
+      String value,
+      ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.cardElevated,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 11, color: palette.textSecondary),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: palette.textPrimary,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = widget.service.palette;
+    final prod = _selectedProduct;
     final int reqQty = int.tryParse(_qtyCtrl.text.trim()) ?? 0;
     final double unitPrice = double.tryParse(_priceCtrl.text.trim()) ?? 0.0;
     final double estValue = reqQty * unitPrice;
@@ -3164,96 +3256,30 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                         ),
                         validator: (v) =>
                         (v == null || v.trim().isEmpty) ? 'Required' : null,
-                        decoration: InputDecoration(
-                          labelText: 'Request No. *',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
-                        ),
+                        decoration:
+                        _erpInputDecoration(labelText: 'Request No. *'),
                       ),
                     ),
                     const SizedBox(width: 12),
-                    Expanded(
-                      child: _buildDownwardPrioritySelector(palette),
-                    ),
+                    Expanded(child: _buildDownwardPrioritySelector(palette)),
                   ],
                 ),
                 const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.cardElevated,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: palette.border),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Target Warehouse',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: palette.textSecondary,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _selectedProduct.warehouseName,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: palette.textPrimary,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
+                      child: _buildReadOnlyInfoTile(
+                        palette,
+                        'Target Warehouse',
+                        prod?.warehouseName ?? '—',
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.cardElevated,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: palette.border),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Target Rack Bin',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: palette.textSecondary,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _selectedProduct.binCode,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: palette.textPrimary,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
+                      child: _buildReadOnlyInfoTile(
+                        palette,
+                        'Target Rack Bin',
+                        prod?.binCode ?? '—',
                       ),
                     ),
                   ],
@@ -3275,16 +3301,11 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                           if (n == null || n <= 0) return 'Enter valid qty';
                           return null;
                         },
-                        decoration: InputDecoration(
-                          labelText:
-                          'Required Quantity (${_selectedProduct.uom}) *',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
+                        decoration: _erpInputDecoration(
+                          labelText: prod != null
+                              ? 'Required Quantity (${prod.uom}) *'
+                              : 'Required Quantity *',
+                          hintText: 'Enter quantity',
                         ),
                       ),
                     ),
@@ -3303,15 +3324,9 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                           if (n == null || n < 0) return 'Enter valid price';
                           return null;
                         },
-                        decoration: InputDecoration(
+                        decoration: _erpInputDecoration(
                           labelText: 'Est. Unit Price (₹) *',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
+                          hintText: 'Enter unit price',
                         ),
                       ),
                     ),
@@ -3332,7 +3347,9 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Current Stock: ${_selectedProduct.currentStock} ${_selectedProduct.uom}',
+                        prod != null
+                            ? 'Current Stock: ${prod.currentStock} ${prod.uom}'
+                            : 'Current Stock: —',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -3362,16 +3379,9 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                         ),
                         validator: (v) =>
                         (v == null || v.trim().isEmpty) ? 'Required' : null,
-                        decoration: InputDecoration(
+                        decoration: _erpInputDecoration(
                           labelText: 'Requested By *',
                           hintText: 'e.g. Store Lead / Engineer',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
                         ),
                       ),
                     ),
@@ -3385,19 +3395,12 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                           fontSize: 13,
                           color: palette.textPrimary,
                         ),
-                        decoration: InputDecoration(
+                        decoration: _erpInputDecoration(
                           labelText: 'Required By Date *',
                           prefixIcon: Icon(
                             Icons.event_outlined,
                             size: 17,
                             color: palette.textSecondary,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
                           ),
                         ),
                       ),
@@ -3408,16 +3411,9 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                 TextFormField(
                   controller: _remarksCtrl,
                   style: TextStyle(fontSize: 13, color: palette.textPrimary),
-                  decoration: InputDecoration(
+                  decoration: _erpInputDecoration(
                     labelText: 'Purpose / Remarks (Optional)',
                     hintText: 'e.g. Low stock replenishment / Project BOM need',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
                   ),
                 ),
               ],
@@ -3455,11 +3451,15 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
           onPressed: _isSubmitting
               ? null
               : () async {
-            if (!_formKey.currentState!.validate()) return;
+            if (!_formKey.currentState!.validate() ||
+                _selectedProduct == null) {
+              return;
+            }
+            final selectedProd = _selectedProduct!;
             setState(() => _isSubmitting = true);
 
             final result = await widget.service.createProductRequest(
-              product: _selectedProduct,
+              product: selectedProd,
               requestNo: _reqNoCtrl.text.trim(),
               requestedQty: int.tryParse(_qtyCtrl.text.trim()) ?? 0,
               estimatedUnitPrice:
@@ -3479,10 +3479,10 @@ class _ProductRequestDialogState extends State<_ProductRequestDialog> {
                 message: result.message,
                 details: {
                   'Request No.': _reqNoCtrl.text.trim(),
-                  'Product': _selectedProduct.productName,
+                  'Product': selectedProd.productName,
                   'Quantity':
-                  '${_qtyCtrl.text.trim()} ${_selectedProduct.uom}',
-                  'Warehouse': _selectedProduct.warehouseName,
+                  '${_qtyCtrl.text.trim()} ${selectedProd.uom}',
+                  'Warehouse': selectedProd.warehouseName,
                 },
               );
             } else {

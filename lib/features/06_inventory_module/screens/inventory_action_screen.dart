@@ -7,6 +7,7 @@ import '../models/inventory_models.dart';
 import '../services/inventory_service.dart';
 import '../theme/inventory_theme.dart';
 import '../theme/erp_confirm_popup.dart';
+import 'product_master_screen.dart';
 
 enum _InvActionStage {
   inProgress,
@@ -325,14 +326,50 @@ class _InventoryActionScreenState extends State<InventoryActionScreen> {
   // ==========================================================================
   // INVENTORY-ONLY DIALOGS: DELIVERY DONE & REJECT DELIVERY
   // ==========================================================================
-  void _showConfirmReceiveDialog(
+  ProductModel? _findExistingProductForPo(PurchaseOrderModel po) {
+    final poSku = po.skuCode.trim().toLowerCase();
+    final poName =
+    po.productName.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    final bool isPlaceholderSku =
+        poSku.isEmpty || poSku == 'new-item' || poSku == 'tbd';
+
+    for (final p in _invService.products) {
+      if (p.id == po.productId) return p;
+      if (!isPlaceholderSku && p.skuCode.trim().toLowerCase() == poSku) {
+        return p;
+      }
+      final pName =
+      p.productName.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+      if (poName.isNotEmpty && pName == poName) return p;
+    }
+    return null;
+  }
+
+  Future<void> _showConfirmReceiveDialog(
       BuildContext context,
       InvPalette palette,
       _InventoryActionEntry entry,
-      ) {
+      ) async {
     final po = entry.linkedOrder;
     if (po == null) return;
 
+    // Check if product exists in Product Master; if not, require registering it first
+    ProductModel? matchedProduct = _findExistingProductForPo(po);
+    if (matchedProduct == null) {
+      final createdProduct = await ProductMasterScreen.showProductFormModal(
+        context,
+        _invService,
+        prefillProductName: po.productName,
+        prefillUom: po.uom,
+        prefillPurchasePrice: po.finalUnitCost,
+        lockOpeningStockToZero: true,
+        skipSuccessPopup: true,
+      );
+      if (createdProduct == null || !context.mounted) return;
+      matchedProduct = createdProduct;
+    }
+
+    final ProductModel targetProduct = matchedProduct;
     final formKey = GlobalKey<FormState>();
     final receivedByCtrl = TextEditingController(text: po.recipientName);
     final bool isCompact = MediaQuery.sizeOf(context).width < 520;
@@ -407,7 +444,7 @@ class _InventoryActionScreenState extends State<InventoryActionScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${po.poNumber}  •  ${po.productName}',
+                          '${po.poNumber}  •  ${targetProduct.productName}',
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w800,
@@ -416,7 +453,7 @@ class _InventoryActionScreenState extends State<InventoryActionScreen> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Qty: +${po.quantity} ${po.uom}  •  Store: ${po.warehouseName} (${po.binCode})',
+                          'SKU: ${targetProduct.skuCode}  •  Qty: +${po.quantity} ${targetProduct.uom}  •  ${targetProduct.warehouseName} (${targetProduct.binCode})',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -474,20 +511,31 @@ class _InventoryActionScreenState extends State<InventoryActionScreen> {
             label: const Text('Delivery Done'),
             onPressed: () async {
               if (!formKey.currentState!.validate()) return;
+              final receivedBy = receivedByCtrl.text.trim();
               final res = await _purchaseService.receiveOrderIntoInventory(
                 po.id,
-                receivedBy: receivedByCtrl.text.trim(),
+                receivedBy: receivedBy,
+                linkedProduct: targetProduct,
               );
               if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(res.message),
-                  backgroundColor: res.success
-                      ? InvPalette.emeraldText
-                      : InvPalette.roseText,
-                ),
+              await ErpConfirmPopup.popAndShow(
+                ctx,
+                title: res.success
+                    ? 'Delivery Confirmed!'
+                    : 'Delivery Confirmation Failed',
+                message: res.message,
+                isSuccess: res.success,
+                details: res.success
+                    ? {
+                  'PO No.': po.poNumber,
+                  'Product':
+                  '${targetProduct.skuCode} • ${targetProduct.productName}',
+                  'Qty Added': '+${po.quantity} ${targetProduct.uom}',
+                  'Location':
+                  '${targetProduct.warehouseName} (${targetProduct.binCode})',
+                  'Received By': receivedBy,
+                }
+                    : null,
               );
             },
           ),
@@ -630,21 +678,29 @@ class _InventoryActionScreenState extends State<InventoryActionScreen> {
             ),
             icon: const Icon(Icons.close_rounded, size: 16),
             label: const Text('Confirm Reject'),
-            onPressed: () {
+            onPressed: () async {
               if (!formKey.currentState!.validate()) return;
+              final rejectedBy = rejectedByCtrl.text.trim();
+              final reason = reasonCtrl.text.trim();
               _purchaseService.rejectOrderByInventory(
                 po.id,
-                rejectedBy: rejectedByCtrl.text.trim(),
-                reason: reasonCtrl.text.trim(),
+                rejectedBy: rejectedBy,
+                reason: reason,
               );
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    '${po.poNumber} rejected & reported to Purchase Module.',
-                  ),
-                  backgroundColor: InvPalette.roseText,
-                ),
+              if (!ctx.mounted) return;
+              await ErpConfirmPopup.popAndShow(
+                ctx,
+                title: 'Delivery Rejected',
+                message:
+                '${po.poNumber} rejected & reported to Purchase Module.',
+                isSuccess: false,
+                details: {
+                  'PO No.': po.poNumber,
+                  'Product': '${po.skuCode} • ${po.productName}',
+                  'Quantity': '${po.quantity} ${po.uom}',
+                  'Rejected By': rejectedBy,
+                  'Reason': reason,
+                },
               );
             },
           ),

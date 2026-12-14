@@ -6,6 +6,7 @@ import '../models/purchase_models.dart';
 import '../services/purchase_excel_report_service.dart';
 import '../services/purchase_service.dart';
 import '../theme/purchase_theme.dart';
+import '../../06_inventory_module/theme/erp_confirm_popup.dart';
 import 'purchase_requisition_screen.dart';
 import 'purchase_orders_screen.dart';
 import 'accounts_action_screen.dart';
@@ -655,12 +656,22 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
     if (!mounted) return;
     setState(() => _isExportingExcel = false);
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(result.message),
-        backgroundColor:
-        result.success ? InvPalette.emeraldText : InvPalette.roseText,
-      ),
+    if (!context.mounted) return;
+    await ErpConfirmPopup.show(
+      context,
+      title: result.success ? 'Excel Exported!' : 'Export Failed',
+      message: result.message,
+      isSuccess: result.success,
+      details: result.success
+          ? {
+        'Period': _reportPeriod,
+        if (_reportPeriod == 'Monthly')
+          'Month': _monthNames[_reportMonth - 1],
+        if (_reportPeriod == 'Monthly' || _reportPeriod == 'Yearly')
+          'Year': '$_reportYear',
+        'Scope': _reportScope == 'All' ? 'All 3 Screens' : _reportScope,
+      }
+          : null,
     );
   }
 

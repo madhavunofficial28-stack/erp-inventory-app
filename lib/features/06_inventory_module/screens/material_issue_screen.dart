@@ -1296,7 +1296,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                 final String? newId = proj?.id;
                 if (_selectedReturnProjectId != newId) {
                   _selectedReturnProjectId = newId;
-                  // Reset previously picked SKU so only valid items for this project can be returned
                   _returnProductId = null;
                   _returnSkuCtrl.clear();
                   _returnTotalIssuedCtrl.clear();
@@ -1304,57 +1303,13 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               });
             },
           ),
-          if (selectedProj != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: projectHasNoItems
-                    ? palette.amberPillBg
-                    : InvPalette.primaryIndigoSoft,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: (projectHasNoItems
-                      ? palette.amberPillText
-                      : InvPalette.primaryIndigo)
-                      .withValues(alpha: 0.28),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    projectHasNoItems
-                        ? Icons.info_outline_rounded
-                        : Icons.filter_list_rounded,
-                    size: 15,
-                    color: projectHasNoItems
-                        ? palette.amberPillText
-                        : InvPalette.primaryIndigo,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      projectHasNoItems
-                          ? 'No materials have been issued to "${selectedProj.name}" yet.'
-                          : 'Showing ${returnableProducts.length} material(s) issued to "${selectedProj.name}".',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: projectHasNoItems
-                            ? palette.amberPillText
-                            : InvPalette.primaryIndigo,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
           const SizedBox(height: 22),
 
           _buildSectionLabel(palette, '2. Returned Material & Condition'),
           _buildProductSearchAutocomplete(
+            autocompleteKey: ValueKey(
+              'return_sku_${selectedProjId ?? 'all'}_${returnableProducts.length}',
+            ),
             palette: palette,
             selectedProduct: product,
             controller: _returnSkuCtrl,
@@ -2704,6 +2659,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   // AUTOCOMPLETE WIDGETS (SKU & PROJECT)
   // ===========================================================================
   Widget _buildProductSearchAutocomplete({
+    Key? autocompleteKey,
     required InvPalette palette,
     required ProductModel? selectedProduct,
     required TextEditingController controller,
@@ -2722,6 +2678,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         return RawAutocomplete<ProductModel>(
+          key: autocompleteKey,
           textEditingController: controller,
           focusNode: focusNode,
           displayStringForOption: _formatProductDisplay,

@@ -441,6 +441,7 @@ class PurchaseService extends ChangeNotifier {
   Future<({bool success, String message})> receiveOrderIntoInventory(
       String poId, {
         required String receivedBy,
+        ProductModel? linkedProduct,
       }) async {
     final idx = _purchaseOrders.indexWhere((o) => o.id == poId);
     if (idx == -1) {
@@ -451,7 +452,6 @@ class PurchaseService extends ChangeNotifier {
     final cleanReceiver =
     receivedBy.trim().isEmpty ? po.recipientName : receivedBy.trim();
 
-    // Server-side atomic transaction: PO + Auto-GRN + Ledger + Request status
     if (!_useDummyTestMode) {
       try {
         final res = await http
@@ -459,7 +459,11 @@ class PurchaseService extends ChangeNotifier {
           Uri.parse(
               '$_apiBaseUrl/orders/${Uri.encodeComponent(poId)}/receive'),
           headers: _headers,
-          body: jsonEncode({'received_by': cleanReceiver}),
+          body: jsonEncode({
+            'received_by': cleanReceiver,
+            if (linkedProduct != null) 'product_id': linkedProduct.id,
+            if (linkedProduct != null) 'sku_code': linkedProduct.skuCode,
+          }),
         )
             .timeout(const Duration(seconds: 10));
 
@@ -470,6 +474,35 @@ class PurchaseService extends ChangeNotifier {
             syncFromBackend(),
             _inventory.syncFromBackend(),
           ]);
+
+          // If newly registered item wasn't matched by backend (e.g. PO had NEW-ITEM),
+          // add the delivered quantity via GRN so stock is exact and never 0 or doubled.
+          if (linkedProduct != null) {
+            ProductModel? syncedProd;
+            for (final p in _inventory.products) {
+              if (p.id == linkedProduct.id ||
+                  p.skuCode.toLowerCase() ==
+                      linkedProduct.skuCode.toLowerCase()) {
+                syncedProd = p;
+                break;
+              }
+            }
+            if (syncedProd != null && syncedProd.currentStock == 0) {
+              await _inventory.receiveStockGrn(
+                product: syncedProd,
+                qtyReceived: po.quantity,
+                unitCost: po.finalUnitCost,
+                supplierName: po.companyOrStoreName,
+                poReferenceNo: po.poNumber,
+                targetWarehouseName: syncedProd.warehouseName,
+                targetBinCode: syncedProd.binCode,
+                receivedBy: cleanReceiver,
+                remarks:
+                'Auto-GRN from Purchase Module (${po.purchaseMode == PurchaseMode.online ? 'Online' : 'POP'} | ${po.poNumber})',
+              );
+            }
+          }
+
           return (
           success: true,
           message: body['message']?.toString() ??
@@ -499,12 +532,14 @@ class PurchaseService extends ChangeNotifier {
       return (success: false, message: 'Already received into Inventory.');
     }
 
-    ProductModel? matchedProduct;
-    for (final p in _inventory.products) {
-      if (p.id == po.productId ||
-          p.skuCode.toLowerCase() == po.skuCode.toLowerCase()) {
-        matchedProduct = p;
-        break;
+    ProductModel? matchedProduct = linkedProduct;
+    if (matchedProduct == null) {
+      for (final p in _inventory.products) {
+        if (p.id == po.productId ||
+            p.skuCode.toLowerCase() == po.skuCode.toLowerCase()) {
+          matchedProduct = p;
+          break;
+        }
       }
     }
 
@@ -515,8 +550,8 @@ class PurchaseService extends ChangeNotifier {
         unitCost: po.finalUnitCost,
         supplierName: po.companyOrStoreName,
         poReferenceNo: po.poNumber,
-        targetWarehouseName: po.warehouseName,
-        targetBinCode: po.binCode,
+        targetWarehouseName: matchedProduct.warehouseName,
+        targetBinCode: matchedProduct.binCode,
         receivedBy: cleanReceiver,
         remarks:
         'Auto-GRN from Purchase Module (${po.purchaseMode == PurchaseMode.online ? 'Online' : 'POP'} | ${po.poNumber})',

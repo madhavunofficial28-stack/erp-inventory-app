@@ -27,15 +27,17 @@ class _StockRequestsScreenState extends State<StockRequestsScreen> {
   ];
 
   String _formatDateTime(DateTime dt) {
-    final d = dt.day.toString().padLeft(2, '0');
-    final h = dt.hour.toString().padLeft(2, '0');
-    final m = dt.minute.toString().padLeft(2, '0');
-    return '$d ${_months[dt.month - 1]} ${dt.year}, $h:$m';
+    final local = dt.isUtc ? dt.toLocal() : dt;
+    final d = local.day.toString().padLeft(2, '0');
+    final h = local.hour.toString().padLeft(2, '0');
+    final m = local.minute.toString().padLeft(2, '0');
+    return '$d ${_months[local.month - 1]} ${local.year}, $h:$m';
   }
 
   String _formatDateOnly(DateTime dt) {
-    final d = dt.day.toString().padLeft(2, '0');
-    return '$d ${_months[dt.month - 1]} ${dt.year}';
+    final local = dt.isUtc ? dt.toLocal() : dt;
+    final d = local.day.toString().padLeft(2, '0');
+    return '$d ${_months[local.month - 1]} ${local.year}';
   }
 
   int _getLiveStock(StockRequestModel req) {
@@ -52,12 +54,22 @@ class _StockRequestsScreenState extends State<StockRequestsScreen> {
     }
     final res = await _service.approveStockRequest(req.id);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(res.message),
-        backgroundColor:
-        res.success ? InvPalette.emeraldText : InvPalette.roseText,
-      ),
+    await ErpConfirmPopup.show(
+      context,
+      title: res.success ? 'Request Approved!' : 'Approval Failed',
+      message: res.message,
+      isSuccess: res.success,
+      details: res.success
+          ? {
+        'Voucher No.': req.voucherNo,
+        'Type': req.typeLabel,
+        'Product': '${req.skuCode} • ${req.productName}',
+        'Quantity': req.type == StockRequestType.projectReturn
+            ? '+${req.goodQty} ${req.uom}${req.damagedQty > 0 ? ' (Dmg: ${req.damagedQty})' : ''}'
+            : '${req.signedStockDelta} ${req.uom}',
+        'Requested By': req.requestedBy,
+      }
+          : null,
     );
   }
 
@@ -274,22 +286,36 @@ class _StockRequestsScreenState extends State<StockRequestsScreen> {
 
     if (confirmed == true) {
       final parsedQty = int.tryParse(qtyCtrl.text.trim()) ?? req.quantity;
+      final finalQty = parsedQty > 0 ? parsedQty : req.quantity;
       final parsedPrice =
           double.tryParse(priceCtrl.text.trim()) ?? req.unitCost;
       final res = await _service.forwardMaterialRequestToPurchase(
         req.id,
-        updatedQty: parsedQty > 0 ? parsedQty : req.quantity,
+        updatedQty: finalQty,
         updatedUnitPrice: parsedPrice,
         updatedPriority: selectedPriority,
         managerNote: noteCtrl.text.trim(),
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(res.message),
-            backgroundColor:
-            res.success ? InvPalette.emeraldText : InvPalette.roseText,
-          ),
+        final String priorityLabel = switch (selectedPriority) {
+          RequestPriority.critical => 'Critical',
+          RequestPriority.urgent => 'Urgent',
+          RequestPriority.normal => 'Normal',
+        };
+        await ErpConfirmPopup.show(
+          context,
+          title: res.success ? 'Forwarded to Purchase!' : 'Forward Failed',
+          message: res.message,
+          isSuccess: res.success,
+          details: res.success
+              ? {
+            'Request No.': req.voucherNo,
+            'Item': req.productName,
+            'Order Qty': '$finalQty ${req.uom}',
+            'Priority': priorityLabel,
+            'Requested By': req.requestedBy,
+          }
+              : null,
         );
       }
     }
@@ -386,16 +412,23 @@ class _StockRequestsScreenState extends State<StockRequestsScreen> {
     );
 
     if (confirmed == true) {
+      final reasonText = reasonCtrl.text.trim();
       final res = _service.rejectStockRequest(
         req.id,
-        reason: reasonCtrl.text.trim(),
+        reason: reasonText,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(res.message),
-            backgroundColor: palette.rosePillText,
-          ),
+        await ErpConfirmPopup.show(
+          context,
+          title: 'Request Rejected',
+          message: res.message,
+          isSuccess: false,
+          details: {
+            'Voucher No.': req.voucherNo,
+            'Type': req.typeLabel,
+            'Item': req.productName,
+            if (reasonText.isNotEmpty) 'Reason': reasonText,
+          },
         );
       }
     }

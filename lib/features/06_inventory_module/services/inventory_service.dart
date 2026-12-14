@@ -1056,7 +1056,10 @@ class InventoryService extends ChangeNotifier {
   // ==========================================================================
   // PRODUCTS, GRN, MATERIAL ISSUE & ADJUSTMENTS (NODE.JS ATOMIC ENDPOINTS)
   // ==========================================================================
-  Future<void> saveProduct(ProductModel product, {bool isEdit = false}) async {
+  Future<({bool success, String message})> saveProduct(
+      ProductModel product, {
+        bool isEdit = false,
+      }) async {
     try {
       final res = await http
           .post(
@@ -1066,12 +1069,23 @@ class InventoryService extends ChangeNotifier {
       )
           .timeout(const Duration(seconds: 8));
 
-      if (res.statusCode == 200 || res.statusCode == 201) {
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if ((res.statusCode == 200 || res.statusCode == 201) &&
+          body['success'] == true) {
         _isBackendConnected = true;
         await syncFromBackend();
+        return (
+        success: true,
+        message: body['message']?.toString() ?? 'Product saved successfully.',
+        );
       }
+      return (
+      success: false,
+      message: body['message']?.toString() ?? 'Failed to save product.',
+      );
     } catch (e) {
       debugPrint('[SAVE_PRODUCT] Error: $e');
+      return (success: false, message: 'Server unreachable: $e');
     }
   }
 

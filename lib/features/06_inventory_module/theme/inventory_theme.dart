@@ -356,13 +356,14 @@ abstract final class InvFormatters {
   }
 
   static String formatDateTime(DateTime dt) {
+    final local = dt.isUtc ? dt.toLocal() : dt;
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
-    final int hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
-    final String amPm = dt.hour >= 12 ? 'PM' : 'AM';
-    final String min = dt.minute.toString().padLeft(2, '0');
-    return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}, $hour12:$min $amPm';
+    final int hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final String amPm = local.hour >= 12 ? 'PM' : 'AM';
+    final String min = local.minute.toString().padLeft(2, '0');
+    return '${local.day.toString().padLeft(2, '0')} ${months[local.month - 1]} ${local.year}, $hour12:$min $amPm';
   }
 }
