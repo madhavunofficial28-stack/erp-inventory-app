@@ -1654,14 +1654,11 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
   }
 
   String _generateUniqueAutoSku() {
-    final String cat = _matchedCategory ?? '';
-    String candidate = widget.service.generateAutoSku(cat).toUpperCase();
-    int attempts = 0;
-    while (_isDuplicateSku(candidate) && attempts < 100) {
-      candidate = widget.service.generateAutoSku(cat).toUpperCase();
-      attempts++;
-    }
-    return candidate;
+    final String cat = _matchedCategory ?? _categoryCtrl.text.trim();
+    final String sub = _subCategoryCtrl.text.trim();
+    return widget.service
+        .generateAutoSku(cat, subCategory: sub)
+        .toUpperCase();
   }
 
   String? get _matchedCategory {
@@ -2072,14 +2069,17 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                       flex: 3,
                       child: TextFormField(
                         controller: _skuCtrl,
+                        readOnly: true,
+                        enableInteractiveSelection: false,
                         autovalidateMode: AutovalidateMode.onUserInteraction,
                         style: TextStyle(
                           fontSize: 13,
-                          color: palette.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          color: InvPalette.primaryIndigo,
                         ),
                         validator: (val) {
                           if (val == null || val.trim().isEmpty) {
-                            return 'Required';
+                            return 'Select Category & Sub-Category';
                           }
                           final normalized = val.trim().toUpperCase();
                           if (_isDuplicateSku(normalized)) {
@@ -2088,23 +2088,13 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                           return null;
                         },
                         decoration: _erpInputDecoration(
-                          labelText: 'SKU Code *',
-                          hintText: 'e.g. SKU-RM-1042',
-                          suffixIcon: !_isEdit
-                              ? IconButton(
-                            tooltip: 'Auto-generate unique SKU',
-                            icon: const Icon(
-                              Icons.autorenew_rounded,
-                              size: 18,
-                              color: InvPalette.primaryIndigo,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _skuCtrl.text = _generateUniqueAutoSku();
-                              });
-                            },
-                          )
-                              : null,
+                          labelText: 'SKU Code (Auto-Locked) *',
+                          hintText: 'Select Category & Sub-Category',
+                          suffixIcon: Icon(
+                            Icons.lock_outline_rounded,
+                            size: 16,
+                            color: palette.textMuted,
+                          ),
                         ),
                       ),
                     ),
@@ -2167,8 +2157,16 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
                         selectHint: 'Select Sub-Category',
                         items: availableSubCategories,
                         currentValue: _subCategoryCtrl.text,
-                        onChanged: (val) =>
-                            setState(() => _subCategoryCtrl.text = val ?? ''),
+                        onChanged: (val) {
+                          setState(() {
+                            _subCategoryCtrl.text = val ?? '';
+                            if (!_isEdit &&
+                                _matchedCategory != null &&
+                                _subCategoryCtrl.text.trim().isNotEmpty) {
+                              _skuCtrl.text = _generateUniqueAutoSku();
+                            }
+                          });
+                        },
                       ),
                     ),
                   ],
@@ -2488,6 +2486,7 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
               final subs = widget.service.getSubCategories(selectedCat);
               if (!subs.contains(_subCategoryCtrl.text)) {
                 _subCategoryCtrl.clear();
+                if (!_isEdit) _skuCtrl.clear();
               }
             });
           },
@@ -2748,17 +2747,29 @@ class _ProductFormDialogState extends State<_ProductFormDialog> {
     return DropdownButtonFormField<String>(
       value: safeVal,
       isExpanded: true,
+      menuMaxHeight: 220, // Zyada items hone par smooth scroll hoga, overflow nahi
+      borderRadius: BorderRadius.circular(10),
       dropdownColor: palette.cardBg,
       style: TextStyle(fontSize: 13, color: palette.textPrimary),
       hint: Text(
         selectHint,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 13, color: palette.textSecondary),
       ),
       validator: (val) =>
       (val == null || val.trim().isEmpty) ? 'Required' : null,
       decoration: _erpInputDecoration(labelText: label),
       items: items
-          .map((e) => DropdownMenuItem<String>(value: e, child: Text(e)))
+          .map(
+            (e) => DropdownMenuItem<String>(
+          value: e,
+          child: Text(
+            e,
+            overflow: TextOverflow.ellipsis,
+            maxLines: 1,
+          ),
+        ),
+      )
           .toList(),
       onChanged: onChanged,
     );

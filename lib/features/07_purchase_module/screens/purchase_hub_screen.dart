@@ -825,7 +825,7 @@ class _PurchaseHubScreenState extends State<PurchaseHubScreen> {
       ),
       _PurchaseLauncherItem(
         tabIndex: 3,
-        title: 'Action',
+        title: 'Tracking Status',
         subtitle: 'Order status, vendor/link details & inventory tracking',
         icon: Icons.verified_user_outlined,
         accentColor: ErpColors.teal,

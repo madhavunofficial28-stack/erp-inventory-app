@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/inventory_models.dart';
 import '../models/project_models.dart';
 import '../services/inventory_service.dart';
@@ -7,7 +8,7 @@ import '../theme/erp_confirm_popup.dart';
 import '../theme/inventory_theme.dart';
 import 'project_management_screen.dart';
 
-enum _OperationMode { materialIssue, damageScrap, projectReturn, materialRequest }
+enum _OperationMode { materialIssue, damageScrap, projectReturn }
 
 class MaterialIssueScreen extends StatefulWidget {
   final InventoryService service;
@@ -30,13 +31,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   ];
 
   static const List<String> _uomOptions = [
-    'Pcs',
-    'Kg',
-    'Box',
-    'Ltr',
-    'Mtr',
-    'Set',
-    'Roll',
+    'Pcs', 'Kg', 'Box', 'Ltr', 'Mtr', 'Set', 'Roll',
   ];
 
   // ---------------- Shared Project Auto-Select Helper ----------------
@@ -44,10 +39,11 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   _OperationMode _projectAddTargetMode = _OperationMode.materialIssue;
   int _projectCountBeforeAdd = 0;
 
-  // ---------------- Material Issue (Stock Out) State ----------------
+  // ---------------- Unified Material Issue / Material Request State ----------------
   String? _issueProductId;
+  bool _forceMaterialRequest = false;
   String? _selectedIssueProjectId;
-  late TextEditingController _slipNoCtrl;
+  final TextEditingController _issueEmpIdCtrl = TextEditingController();
   final TextEditingController _issueSkuCtrl = TextEditingController();
   final FocusNode _issueSkuFocusNode = FocusNode();
   final TextEditingController _issueProjectCtrl = TextEditingController();
@@ -56,10 +52,14 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   final TextEditingController _requestedByCtrl = TextEditingController();
   final TextEditingController _issueQtyCtrl = TextEditingController();
   final TextEditingController _issueRemarksCtrl = TextEditingController();
+  final TextEditingController _matReqEstPriceCtrl = TextEditingController();
+  String _matReqUom = 'Pcs';
+  RequestPriority _matReqPriority = RequestPriority.normal;
+  DateTime _matReqRequiredDate = DateTime.now().add(const Duration(days: 7));
 
   // ---------------- Damage / Scrap (Stock -) State ----------------
   String? _damageProductId;
-  late TextEditingController _damageVoucherCtrl;
+  final TextEditingController _damageEmpIdCtrl = TextEditingController();
   final TextEditingController _damageSkuCtrl = TextEditingController();
   final FocusNode _damageSkuFocusNode = FocusNode();
   final TextEditingController _damagePersonCtrl = TextEditingController();
@@ -69,7 +69,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   // ---------------- Project Return (Stock +) State ----------------
   String? _returnProductId;
   String? _selectedReturnProjectId;
-  late TextEditingController _returnVoucherCtrl;
+  final TextEditingController _returnEmpIdCtrl = TextEditingController();
   final TextEditingController _returnSkuCtrl = TextEditingController();
   final FocusNode _returnSkuFocusNode = FocusNode();
   final TextEditingController _returnProjectCtrl = TextEditingController();
@@ -78,21 +78,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   final TextEditingController _returnTotalIssuedCtrl = TextEditingController();
   final TextEditingController _returnDamagedQtyCtrl = TextEditingController();
   final TextEditingController _returnRemarksCtrl = TextEditingController();
-
-  // ---------------- Material Request (Missing Item -> Inv Mgr -> Purchase) ----------------
-  String? _selectedMatReqProjectId;
-  late TextEditingController _matReqVoucherCtrl;
-  final TextEditingController _matReqItemNameCtrl = TextEditingController();
-  final TextEditingController _matReqRequestedByCtrl = TextEditingController();
-  final TextEditingController _matReqDeptCtrl = TextEditingController();
-  final TextEditingController _matReqProjectCtrl = TextEditingController();
-  final FocusNode _matReqProjectFocusNode = FocusNode();
-  final TextEditingController _matReqQtyCtrl = TextEditingController();
-  final TextEditingController _matReqEstPriceCtrl = TextEditingController();
-  final TextEditingController _matReqRemarksCtrl = TextEditingController();
-  String _matReqUom = 'Pcs';
-  RequestPriority _matReqPriority = RequestPriority.normal;
-  DateTime _matReqRequiredDate = DateTime.now().add(const Duration(days: 7));
 
   InventoryService get _service => widget.service;
 
@@ -105,41 +90,47 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   String _formatDate(DateTime dt) =>
       '${dt.day.toString().padLeft(2, '0')} ${_months[dt.month - 1]} ${dt.year}';
 
+  String? _validateEmpId(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return null;
+    if (!cleaned.startsWith('0')) {
+      return 'ID must start with 0 ';
+    }
+    final numVal = int.tryParse(cleaned);
+    if (cleaned.length < 2 || numVal == null || numVal <= 0) {
+      return 'Enter valid ID starting with 0 ';
+    }
+    return null;
+  }
+
+  bool _isValidEmpId(String raw) {
+    final cleaned = raw.trim();
+    return cleaned.isNotEmpty && _validateEmpId(cleaned) == null;
+  }
+
+  bool _isProcurementMode(ProductModel? issueProd) {
+    if (issueProd != null) {
+      return issueProd.currentStock <= 0 || _forceMaterialRequest;
+    }
+    return _issueSkuCtrl.text.trim().isNotEmpty;
+  }
+
   @override
   void initState() {
     super.initState();
     _projectService.addListener(_onProjectsChanged);
-
-    _slipNoCtrl = TextEditingController(text: _service.generateNextIssueSlip());
-    final nextAdj = _service.generateNextAdjustmentSlip();
-    _damageVoucherCtrl = TextEditingController(text: nextAdj);
-    _returnVoucherCtrl = TextEditingController(text: nextAdj);
-    _matReqVoucherCtrl = TextEditingController(
-      text: _service.generateNextMaterialRequestSlip(),
-    );
-
-    if (_service.products.isEmpty) {
-      _activeMode = _OperationMode.materialRequest;
-    }
   }
 
   void _onProjectsChanged() {
     if (_autoSelectNextCreatedProject &&
         _projectService.projects.length > _projectCountBeforeAdd) {
       final newlyCreated = _projectService.projects.first;
-      switch (_projectAddTargetMode) {
-        case _OperationMode.projectReturn:
-          _selectedReturnProjectId = newlyCreated.id;
-          _returnProjectCtrl.text = _formatProjectDisplay(newlyCreated);
-          break;
-        case _OperationMode.materialRequest:
-          _selectedMatReqProjectId = newlyCreated.id;
-          _matReqProjectCtrl.text = _formatProjectDisplay(newlyCreated);
-          break;
-        default:
-          _selectedIssueProjectId = newlyCreated.id;
-          _issueProjectCtrl.text = _formatProjectDisplay(newlyCreated);
-          break;
+      if (_projectAddTargetMode == _OperationMode.projectReturn) {
+        _selectedReturnProjectId = newlyCreated.id;
+        _returnProjectCtrl.text = _formatProjectDisplay(newlyCreated);
+      } else {
+        _selectedIssueProjectId = newlyCreated.id;
+        _issueProjectCtrl.text = _formatProjectDisplay(newlyCreated);
       }
       _autoSelectNextCreatedProject = false;
     }
@@ -150,7 +141,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   void dispose() {
     _projectService.removeListener(_onProjectsChanged);
 
-    _slipNoCtrl.dispose();
+    _issueEmpIdCtrl.dispose();
     _issueSkuCtrl.dispose();
     _issueSkuFocusNode.dispose();
     _issueProjectCtrl.dispose();
@@ -159,15 +150,16 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     _requestedByCtrl.dispose();
     _issueQtyCtrl.dispose();
     _issueRemarksCtrl.dispose();
+    _matReqEstPriceCtrl.dispose();
 
-    _damageVoucherCtrl.dispose();
+    _damageEmpIdCtrl.dispose();
     _damageSkuCtrl.dispose();
     _damageSkuFocusNode.dispose();
     _damagePersonCtrl.dispose();
     _damageQtyCtrl.dispose();
     _damageRemarksCtrl.dispose();
 
-    _returnVoucherCtrl.dispose();
+    _returnEmpIdCtrl.dispose();
     _returnSkuCtrl.dispose();
     _returnSkuFocusNode.dispose();
     _returnProjectCtrl.dispose();
@@ -176,16 +168,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     _returnTotalIssuedCtrl.dispose();
     _returnDamagedQtyCtrl.dispose();
     _returnRemarksCtrl.dispose();
-
-    _matReqVoucherCtrl.dispose();
-    _matReqItemNameCtrl.dispose();
-    _matReqRequestedByCtrl.dispose();
-    _matReqDeptCtrl.dispose();
-    _matReqProjectCtrl.dispose();
-    _matReqProjectFocusNode.dispose();
-    _matReqQtyCtrl.dispose();
-    _matReqEstPriceCtrl.dispose();
-    _matReqRemarksCtrl.dispose();
     super.dispose();
   }
 
@@ -204,7 +186,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     return null;
   }
 
-  /// Returns only those inventory products that have been issued to [projectId].
   List<ProductModel> _getProductsForProject(String projectId) {
     final issueLogs = _projectService
         .getLogsForProject(projectId)
@@ -218,9 +199,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     final Set<String> issuedNames = {};
 
     for (final log in issueLogs) {
-      if (log.productId.trim().isNotEmpty) {
-        issuedIds.add(log.productId.trim());
-      }
+      if (log.productId.trim().isNotEmpty) issuedIds.add(log.productId.trim());
       if (log.skuCode.trim().isNotEmpty) {
         issuedSkus.add(log.skuCode.trim().toLowerCase());
       }
@@ -236,7 +215,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     }).toList();
   }
 
-  /// Returns total quantity issued to [projectId] for a specific [product].
   int _getProjectIssuedQtyForProduct(String projectId, ProductModel product) {
     final pId = product.id.trim();
     final pSku = product.skuCode.trim().toLowerCase();
@@ -248,16 +226,15 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
       final bool matches = log.productId.trim() == pId ||
           (pSku.isNotEmpty && log.skuCode.trim().toLowerCase() == pSku) ||
           (pName.isNotEmpty && log.productName.trim().toLowerCase() == pName);
-      if (matches) {
-        totalIssued += log.quantity;
-      }
+      if (matches) totalIssued += log.quantity;
     }
     return totalIssued;
   }
 
-  void _clearMaterialIssueForm() {
-    _slipNoCtrl.text = _service.generateNextIssueSlip();
+  void _clearUnifiedIssueForm() {
+    _issueEmpIdCtrl.clear();
     _issueProductId = null;
+    _forceMaterialRequest = false;
     _issueSkuCtrl.clear();
     _selectedIssueProjectId = null;
     _issueProjectCtrl.clear();
@@ -265,12 +242,14 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     _requestedByCtrl.clear();
     _issueQtyCtrl.clear();
     _issueRemarksCtrl.clear();
+    _matReqEstPriceCtrl.clear();
+    _matReqUom = 'Pcs';
+    _matReqPriority = RequestPriority.normal;
+    _matReqRequiredDate = DateTime.now().add(const Duration(days: 7));
   }
 
   void _clearDamageForm() {
-    final nextAdj = _service.generateNextAdjustmentSlip();
-    _damageVoucherCtrl.text = nextAdj;
-    _returnVoucherCtrl.text = nextAdj;
+    _damageEmpIdCtrl.clear();
     _damageProductId = null;
     _damageSkuCtrl.clear();
     _damagePersonCtrl.clear();
@@ -279,9 +258,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   }
 
   void _clearProjectReturnForm() {
-    final nextAdj = _service.generateNextAdjustmentSlip();
-    _damageVoucherCtrl.text = nextAdj;
-    _returnVoucherCtrl.text = nextAdj;
+    _returnEmpIdCtrl.clear();
     _returnProductId = null;
     _returnSkuCtrl.clear();
     _selectedReturnProjectId = null;
@@ -290,21 +267,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     _returnTotalIssuedCtrl.clear();
     _returnDamagedQtyCtrl.clear();
     _returnRemarksCtrl.clear();
-  }
-
-  void _clearMaterialRequestForm() {
-    _matReqVoucherCtrl.text = _service.generateNextMaterialRequestSlip();
-    _matReqItemNameCtrl.clear();
-    _matReqRequestedByCtrl.clear();
-    _matReqDeptCtrl.clear();
-    _selectedMatReqProjectId = null;
-    _matReqProjectCtrl.clear();
-    _matReqQtyCtrl.clear();
-    _matReqEstPriceCtrl.clear();
-    _matReqRemarksCtrl.clear();
-    _matReqUom = 'Pcs';
-    _matReqPriority = RequestPriority.normal;
-    _matReqRequiredDate = DateTime.now().add(const Duration(days: 7));
   }
 
   InputDecoration _inputDeco(
@@ -328,10 +290,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
         fontWeight: FontWeight.w600,
         color: palette.textSecondary,
       ),
-      hintStyle: TextStyle(
-        fontSize: 12.5,
-        color: palette.textMuted,
-      ),
+      hintStyle: TextStyle(fontSize: 12.5, color: palette.textMuted),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
@@ -359,6 +318,34 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     );
   }
 
+  Widget _buildEmpIdField(
+      InvPalette palette,
+      TextEditingController controller,
+      ) {
+    return TextFormField(
+      controller: controller,
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      onChanged: (_) => setState(() {}),
+      style: TextStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w700,
+        color: palette.textPrimary,
+      ),
+      decoration: _inputDeco(
+        palette,
+        label: 'Biometric / Employee ID No. *',
+        hint: 'e.g. 028 (must start with 0)',
+        errorText: _validateEmpId(controller.text),
+        prefixIcon: Icon(
+          Icons.badge_outlined,
+          size: 18,
+          color: palette.textSecondary,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = _service.palette;
@@ -366,6 +353,9 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     final issueProd = _resolveProduct(_issueProductId);
     final damageProd = _resolveProduct(_damageProductId);
     final returnProd = _resolveProduct(_returnProductId);
+    final bool isProcMode =
+        _activeMode == _OperationMode.materialIssue &&
+            _isProcurementMode(issueProd);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -394,17 +384,17 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Need a product that is not in stock? Send a Material Request to the Inventory Manager.',
+                  'Need a product that is not in stock? Raise a Material Request from the Material Issue / Request tab.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12.5, color: palette.textSecondary),
                 ),
                 const SizedBox(height: 16),
                 ElevatedButton.icon(
                   onPressed: () => setState(
-                        () => _activeMode = _OperationMode.materialRequest,
+                        () => _activeMode = _OperationMode.materialIssue,
                   ),
                   icon: const Icon(Icons.add_shopping_cart_rounded, size: 17),
-                  label: const Text('Raise Material Request'),
+                  label: const Text('Go to Material Issue / Request'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: InvPalette.primaryIndigo,
                     foregroundColor: Colors.white,
@@ -417,9 +407,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
         }
 
         final Widget activeFormCard = switch (_activeMode) {
-          _OperationMode.materialIssue => !hasInventoryProducts
-              ? buildNoStockPrompt('Material Issue')
-              : _buildMaterialIssueForm(
+          _OperationMode.materialIssue => _buildUnifiedIssueOrRequestForm(
             context,
             palette: palette,
             product: issueProd,
@@ -441,17 +429,14 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             product: returnProd,
             isMobile: isMobile,
           ),
-          _OperationMode.materialRequest => _buildMaterialRequestForm(
-            context,
-            palette: palette,
-            isMobile: isMobile,
-          ),
         };
 
-        final Widget liveImpactCard =
-        _activeMode == _OperationMode.materialRequest
-            ? _buildMaterialRequestSummaryCard(palette: palette)
-            : (hasInventoryProducts
+        final Widget liveImpactCard = isProcMode
+            ? _buildMaterialRequestSummaryCard(
+          palette: palette,
+          existingProduct: issueProd,
+        )
+            : (hasInventoryProducts || _activeMode == _OperationMode.materialIssue
             ? _buildDynamicStockPreviewCard(
           palette: palette,
           issueProd: issueProd,
@@ -471,11 +456,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // TOP 4-CARD MODE SWITCHER
                   _buildTopModeSelector(palette: palette),
                   const SizedBox(height: 20),
-
-                  // MAIN 2-COLUMN WORKSPACE
                   if (isDesktop)
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -516,15 +498,15 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   }
 
   // ===========================================================================
-  // TOP 4-CARD OPERATION MODE SELECTOR
+  // TOP 3-CARD OPERATION MODE SELECTOR
   // ===========================================================================
   Widget _buildTopModeSelector({required InvPalette palette}) {
     final items = [
       (
       mode: _OperationMode.materialIssue,
-      title: 'Material Issue',
-      subtitle: 'BOM dispatch & outward slip',
-      badge: 'Stock -',
+      title: 'Material Issue / Request',
+      subtitle: 'Issue stock or request unavailable item',
+      badge: 'Issue / Req',
       icon: Icons.outbox_rounded,
       color: palette.rosePillText,
       softBg: palette.rosePillBg,
@@ -547,21 +529,11 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
       color: palette.emeraldPillText,
       softBg: palette.emeraldPillBg,
       ),
-      (
-      mode: _OperationMode.materialRequest,
-      title: 'Material Request',
-      subtitle: 'Request unavailable item',
-      badge: 'New / PO',
-      icon: Icons.add_shopping_cart_rounded,
-      color: ErpColors.sky,
-      softBg: ErpColors.skySoft,
-      ),
     ];
 
     return LayoutBuilder(
       builder: (context, box) {
-        final int cols =
-        box.maxWidth < 620 ? 1 : (box.maxWidth < 1120 ? 2 : 4);
+        final int cols = box.maxWidth < 680 ? 1 : 3;
         const double gap = 12.0;
         final double cardW = (box.maxWidth - (gap * (cols - 1))) / cols;
 
@@ -701,11 +673,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     if (isMobile) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          first,
-          const SizedBox(height: 14),
-          second,
-        ],
+        children: [first, const SizedBox(height: 14), second],
       );
     }
     return Row(
@@ -719,62 +687,81 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   }
 
   // ===========================================================================
-  // FORM 1: MATERIAL ISSUE (STOCK OUT)
+  // FORM 1 (UNIFIED): MATERIAL ISSUE + MATERIAL REQUEST
   // ===========================================================================
-  Widget _buildMaterialIssueForm(
+  Widget _buildUnifiedIssueOrRequestForm(
       BuildContext context, {
         required InvPalette palette,
         required ProductModel? product,
         required bool isMobile,
       }) {
+    final bool isProcMode = _isProcurementMode(product);
+    final bool isOutOfStock = product != null && product.currentStock <= 0;
+    final bool isNewItem =
+        product == null && _issueSkuCtrl.text.trim().isNotEmpty;
+
+    final String empId = _issueEmpIdCtrl.text.trim();
+    final bool empIdValid = _isValidEmpId(empId);
+
     final int qty = int.tryParse(_issueQtyCtrl.text.trim()) ?? 0;
+    final double estPrice =
+        double.tryParse(_matReqEstPriceCtrl.text.trim()) ?? 0.0;
     final int available = product?.currentStock ?? 0;
-    final bool exceeds = product != null && qty > available;
-    final bool disabled =
-        product == null || qty <= 0 || exceeds || _isSubmitting;
+    final bool exceedsInIssueMode =
+        !isProcMode && product != null && qty > available;
+
+    final bool disabled = isProcMode
+        ? (!empIdValid ||
+        _issueSkuCtrl.text.trim().isEmpty ||
+        qty <= 0 ||
+        _isSubmitting)
+        : (!empIdValid ||
+        product == null ||
+        qty <= 0 ||
+        exceedsInIssueMode ||
+        _isSubmitting);
+
+    final Color stripeColor =
+    isProcMode ? ErpColors.sky : palette.rosePillText;
 
     return BentoCard(
-      key: const ValueKey('form_issue'),
+      key: const ValueKey('form_issue_unified'),
       palette: palette,
-      topStripeColor: palette.rosePillText,
+      topStripeColor: stripeColor,
       padding: EdgeInsets.all(isMobile ? 18 : 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildFormHeader(
             palette: palette,
-            icon: Icons.outbox_rounded,
-            iconColor: palette.rosePillText,
-            iconBg: palette.rosePillBg,
-            title: 'Material Issue Requisition',
-            subtitle:
-            'Request goes to the Requests screen first — bin stock deducts only after approval.',
+            icon: isProcMode
+                ? Icons.add_shopping_cart_rounded
+                : Icons.outbox_rounded,
+            iconColor: stripeColor,
+            iconBg: isProcMode ? ErpColors.skySoft : palette.rosePillBg,
+            title: isProcMode
+                ? 'Material Request (Procurement)'
+                : 'Material Issue / Request',
+            subtitle: isProcMode
+                ? 'Item will be sent as a Material Request to the Inventory Manager (can be forwarded to Purchase PO).'
+                : 'Search an existing SKU to issue stock, or type a new / out-of-stock item to send a Material Request.',
           ),
           Divider(height: 28, color: palette.border),
 
-          _buildSectionLabel(palette, '1. Voucher & Assignment'),
+          _buildSectionLabel(palette, '1. Employee & Assignment'),
           _buildResponsivePair(
             isMobile,
-            TextFormField(
-              controller: _slipNoCtrl,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-              decoration: _inputDeco(
-                palette,
-                label: 'Issue Slip Voucher No. *',
-                hint: 'ISS-2026-1101',
-              ),
-            ),
+            _buildEmpIdField(palette, _issueEmpIdCtrl),
             TextFormField(
               controller: _issueNameCtrl,
+              onChanged: (_) => setState(() {}),
               style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
               decoration: _inputDeco(
                 palette,
-                label: 'Issue Name / Department *',
-                hint: 'e.g. Assembly Line / R&D Lab',
+                label: isProcMode
+                    ? 'Department / Lab (Optional)'
+                    : 'Issue Name / Department *',
+                hint: 'e.g. Assembly Line / Hardware R&D',
               ),
             ),
           ),
@@ -783,6 +770,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             isMobile,
             TextFormField(
               controller: _requestedByCtrl,
+              onChanged: (_) => setState(() {}),
               style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
               decoration: _inputDeco(
                 palette,
@@ -806,81 +794,347 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
           ),
           const SizedBox(height: 22),
 
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _buildSectionLabel(palette, '2. Material & Quantity'),
-              InkWell(
-                onTap: () => setState(
-                      () => _activeMode = _OperationMode.materialRequest,
-                ),
-                child: const Padding(
-                  padding: EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    "Item not listed? Raise Material Request →",
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: ErpColors.sky,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+          _buildSectionLabel(palette, '2. Material & Quantity'),
           _buildProductSearchAutocomplete(
             palette: palette,
             selectedProduct: product,
             controller: _issueSkuCtrl,
             focusNode: _issueSkuFocusNode,
-            labelText: 'Select Material SKU to Issue *',
+            labelText: 'Search Material SKU or Type New Item Name *',
+            hintText:
+            'Search existing SKU, or type any unlisted item name to request...',
             onProductSelected: (prod) {
               setState(() {
                 _issueProductId = prod.id;
+                _forceMaterialRequest = false;
                 _issueSkuCtrl.text = _formatProductDisplay(prod);
+                if (_uomOptions.contains(prod.uom)) _matReqUom = prod.uom;
+                if (prod.purchasePrice > 0) {
+                  _matReqEstPriceCtrl.text =
+                      prod.purchasePrice.toStringAsFixed(0);
+                }
               });
               _issueSkuFocusNode.unfocus();
             },
             onProductCleared: () {
-              setState(() => _issueProductId = null);
+              setState(() {
+                _issueProductId = null;
+                _forceMaterialRequest = false;
+              });
             },
           ),
-          const SizedBox(height: 14),
-          _buildResponsivePair(
-            isMobile,
-            TextFormField(
-              controller: _issueQtyCtrl,
-              keyboardType: TextInputType.number,
-              onChanged: (_) => setState(() {}),
-              style: TextStyle(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w800,
-                color: palette.textPrimary,
+
+          if (isNewItem || isOutOfStock || _forceMaterialRequest) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: ErpColors.skySoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: ErpColors.sky.withValues(alpha: 0.35)),
               ),
-              decoration: _inputDeco(
-                palette,
-                label: product != null
-                    ? 'Quantity to Issue (${product.uom}) *'
-                    : 'Quantity to Issue *',
-                hint: 'Enter quantity',
-                errorText: exceeds
-                    ? 'Exceeds bin stock ($available ${product.uom})'
-                    : null,
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.add_shopping_cart_rounded,
+                    size: 17,
+                    color: ErpColors.sky,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      isNewItem
+                          ? 'Item not found in inventory — will be sent as a Material Request to Inventory Manager.'
+                          : (isOutOfStock
+                          ? '${product.skuCode} is Out of Stock (0 ${product.uom}) — sending as Material Request to Inventory Manager.'
+                          : 'Sending ${product!.skuCode} as Material Request (only ${product.currentStock} ${product.uom} in bin).'),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: ErpColors.sky,
+                      ),
+                    ),
+                  ),
+                  if (_forceMaterialRequest && !isOutOfStock) ...[
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _forceMaterialRequest = false),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text(
+                        'Issue Instead',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            _buildReadOnlyBinBox(palette: palette, product: product),
-          ),
+          ],
+
+          const SizedBox(height: 14),
+
+          if (!isProcMode) ...[
+            _buildResponsivePair(
+              isMobile,
+              TextFormField(
+                controller: _issueQtyCtrl,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                  color: palette.textPrimary,
+                ),
+                decoration: _inputDeco(
+                  palette,
+                  label: product != null
+                      ? 'Quantity to Issue (${product.uom}) *'
+                      : 'Quantity to Issue *',
+                  hint: 'Enter quantity',
+                  errorText: exceedsInIssueMode
+                      ? 'Exceeds bin stock ($available ${product.uom})'
+                      : null,
+                ),
+              ),
+              _buildReadOnlyBinBox(palette: palette, product: product),
+            ),
+            if (exceedsInIssueMode) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: ErpColors.skySoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: ErpColors.sky.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      size: 16,
+                      color: ErpColors.sky,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Need more than $available ${product.uom}? Request it directly from Purchase via Material Request.',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: ErpColors.sky,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _forceMaterialRequest = true;
+                          if (_uomOptions.contains(product.uom)) {
+                            _matReqUom = product.uom;
+                          }
+                          if (_matReqEstPriceCtrl.text.trim().isEmpty &&
+                              product.purchasePrice > 0) {
+                            _matReqEstPriceCtrl.text =
+                                product.purchasePrice.toStringAsFixed(0);
+                          }
+                        });
+                      },
+                      icon: const Icon(
+                        Icons.add_shopping_cart_rounded,
+                        size: 15,
+                      ),
+                      label: const Text(
+                        'Send Material Request',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: ErpColors.sky,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ] else ...[
+            _buildResponsivePair(
+              isMobile,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: TextFormField(
+                      controller: _issueQtyCtrl,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: palette.textPrimary,
+                      ),
+                      decoration: _inputDeco(
+                        palette,
+                        label: 'Required Qty *',
+                        hint: 'e.g. 10',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: DropdownButtonFormField<String>(
+                      value: _matReqUom,
+                      isExpanded: true,
+                      menuMaxHeight: 220,
+                      dropdownColor: palette.cardBg,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.textPrimary,
+                      ),
+                      decoration: _inputDeco(palette, label: 'Unit'),
+                      items: _uomOptions
+                          .map(
+                            (u) => DropdownMenuItem(
+                          value: u,
+                          child: Text(u, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) setState(() => _matReqUom = val);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              TextFormField(
+                controller: _matReqEstPriceCtrl,
+                keyboardType:
+                const TextInputType.numberWithOptions(decimal: true),
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+                decoration: _inputDeco(
+                  palette,
+                  label: 'Estimated Unit Price in ₹ (Optional)',
+                  hint: 'e.g. 450',
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            _buildResponsivePair(
+              isMobile,
+              DropdownButtonFormField<RequestPriority>(
+                value: _matReqPriority,
+                isExpanded: true,
+                menuMaxHeight: 220,
+                dropdownColor: palette.cardBg,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+                decoration: _inputDeco(palette, label: 'Priority *'),
+                items: const [
+                  DropdownMenuItem(
+                    value: RequestPriority.normal,
+                    child: Text('Normal'),
+                  ),
+                  DropdownMenuItem(
+                    value: RequestPriority.urgent,
+                    child: Text('Urgent'),
+                  ),
+                  DropdownMenuItem(
+                    value: RequestPriority.critical,
+                    child: Text('Critical'),
+                  ),
+                ],
+                onChanged: (val) {
+                  if (val != null) setState(() => _matReqPriority = val);
+                },
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: _matReqRequiredDate,
+                    firstDate: DateTime.now(),
+                    lastDate: DateTime.now().add(const Duration(days: 365)),
+                  );
+                  if (picked != null) {
+                    setState(() => _matReqRequiredDate = picked);
+                  }
+                },
+                child: InputDecorator(
+                  decoration: _inputDeco(
+                    palette,
+                    label: 'Required By Date *',
+                    suffixIcon: Icon(
+                      Icons.calendar_today_outlined,
+                      size: 17,
+                      color: palette.textSecondary,
+                    ),
+                  ),
+                  child: Text(
+                    _formatDate(_matReqRequiredDate),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+
           const SizedBox(height: 22),
 
-          _buildSectionLabel(palette, '3. Reference Notes'),
+          _buildSectionLabel(
+            palette,
+            isProcMode
+                ? '3. Specification / Purchase Notes'
+                : '3. Reference Notes',
+          ),
           TextFormField(
             controller: _issueRemarksCtrl,
             maxLines: 2,
             style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
             decoration: _inputDeco(
               palette,
-              label: 'Work Order / BOM Remarks (Optional)',
-              hint: 'e.g. Issued against Work Order #WO-2026-418',
+              label: isProcMode
+                  ? 'Specification, Brand, or Reference Link (Optional)'
+                  : 'Work Order / BOM Remarks (Optional)',
+              hint: isProcMode
+                  ? 'e.g. Package 0603 SMD, Mouser/Robu link or exact part no.'
+                  : 'e.g. Issued against Work Order #WO-2026-418',
             ),
           ),
           const SizedBox(height: 22),
@@ -892,61 +1146,128 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               onPressed: disabled
                   ? null
                   : () async {
-                final prod = product;
-                if (prod == null) return;
-
-                final voucherNo = _slipNoCtrl.text.trim();
-                final dept = _issueNameCtrl.text.trim();
                 final ProjectModel? selectedProj =
                 _projectService.findById(_selectedIssueProjectId);
+                final String rawReqBy = _requestedByCtrl.text.trim();
+                final String requesterName =
+                rawReqBy.isNotEmpty ? rawReqBy : 'ID: $empId';
 
                 setState(() => _isSubmitting = true);
                 try {
-                  final result =
-                  await _service.submitMaterialIssueRequest(
-                    product: prod,
-                    qtyToIssue: qty,
-                    issueSlipNo: voucherNo,
-                    issueToDepartment: dept,
-                    requestedBy: _requestedByCtrl.text.trim(),
-                    projectId: selectedProj?.id,
-                    projectName: selectedProj?.name ?? '',
-                    remarks: _issueRemarksCtrl.text.trim(),
-                  );
+                  if (isProcMode) {
+                    final itemName = product != null
+                        ? product.productName
+                        : _issueSkuCtrl.text.trim();
+                    final category = product?.category ?? 'General';
+                    final uom = _matReqUom;
+                    final priority = _matReqPriority;
+                    final reqDate = _matReqRequiredDate;
+                    final rawRemarks = _issueRemarksCtrl.text.trim();
+                    final combinedRemarks = product != null
+                        ? [
+                      'Existing SKU: ${product.skuCode} (Stock: ${product.currentStock} ${product.uom})',
+                      if (rawRemarks.isNotEmpty) rawRemarks,
+                    ].join(' | ')
+                        : rawRemarks;
 
-                  if (!mounted) return;
-                  setState(() {
-                    _isSubmitting = false;
-                    if (result.success) {
-                      _clearMaterialIssueForm();
-                    }
-                  });
+                    final result =
+                    await _service.submitNewMaterialRequest(
+                      requestVoucherNo: empId,
+                      productName: itemName,
+                      category: category,
+                      requestedQty: qty,
+                      uom: uom,
+                      estimatedUnitPrice: estPrice,
+                      priority: priority,
+                      requiredByDate: reqDate,
+                      requestedBy: requesterName,
+                      department: _issueNameCtrl.text.trim(),
+                      projectId: selectedProj?.id,
+                      projectName: selectedProj?.name ?? '',
+                      remarks: combinedRemarks,
+                    );
 
-                  if (!context.mounted) return;
-                  if (result.success) {
-                    FocusScope.of(context).unfocus();
+                    if (!mounted) return;
+                    setState(() {
+                      _isSubmitting = false;
+                      if (result.success) _clearUnifiedIssueForm();
+                    });
+
+                    if (!context.mounted) return;
+                    if (result.success) FocusScope.of(context).unfocus();
+
+                    final String prioLabel = switch (priority) {
+                      RequestPriority.critical => 'Critical',
+                      RequestPriority.urgent => 'Urgent',
+                      RequestPriority.normal => 'Normal',
+                    };
+
+                    await ErpConfirmPopup.show(
+                      context,
+                      title: result.success
+                          ? 'Material Request Sent!'
+                          : 'Request Failed',
+                      message: result.message,
+                      isSuccess: result.success,
+                      details: result.success
+                          ? {
+                        'Biometric / Emp ID': empId,
+                        'Item': itemName,
+                        'Quantity': '$qty $uom',
+                        'Priority': prioLabel,
+                        'Required By': _formatDate(reqDate),
+                        if (selectedProj != null)
+                          'Project': selectedProj.name,
+                      }
+                          : null,
+                    );
+                  } else {
+                    final prod = product;
+                    if (prod == null) return;
+                    final dept = _issueNameCtrl.text.trim();
+
+                    final result =
+                    await _service.submitMaterialIssueRequest(
+                      product: prod,
+                      qtyToIssue: qty,
+                      issueSlipNo: empId,
+                      issueToDepartment: dept,
+                      requestedBy: requesterName,
+                      projectId: selectedProj?.id,
+                      projectName: selectedProj?.name ?? '',
+                      remarks: _issueRemarksCtrl.text.trim(),
+                    );
+
+                    if (!mounted) return;
+                    setState(() {
+                      _isSubmitting = false;
+                      if (result.success) _clearUnifiedIssueForm();
+                    });
+
+                    if (!context.mounted) return;
+                    if (result.success) FocusScope.of(context).unfocus();
+
+                    await ErpConfirmPopup.show(
+                      context,
+                      title: result.success
+                          ? 'Issue Request Sent!'
+                          : 'Request Failed',
+                      message: result.message,
+                      isSuccess: result.success,
+                      details: result.success
+                          ? {
+                        'Biometric / Emp ID': empId,
+                        'SKU': prod.skuCode,
+                        'Product': prod.productName,
+                        'Quantity': '-$qty ${prod.uom}',
+                        'Location':
+                        '${prod.warehouseName} (${prod.binCode})',
+                        if (selectedProj != null)
+                          'Project': selectedProj.name,
+                      }
+                          : null,
+                    );
                   }
-
-                  await ErpConfirmPopup.show(
-                    context,
-                    title: result.success
-                        ? 'Issue Request Sent!'
-                        : 'Request Failed',
-                    message: result.message,
-                    isSuccess: result.success,
-                    details: result.success
-                        ? {
-                      'Voucher No.': voucherNo,
-                      'SKU': prod.skuCode,
-                      'Product': prod.productName,
-                      'Quantity': '-$qty ${prod.uom}',
-                      'Location':
-                      '${prod.warehouseName} (${prod.binCode})',
-                      if (selectedProj != null)
-                        'Project': selectedProj.name,
-                    }
-                        : null,
-                  );
                 } finally {
                   if (mounted && _isSubmitting) {
                     setState(() => _isSubmitting = false);
@@ -962,20 +1283,30 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                   color: Colors.white,
                 ),
               )
-                  : const Icon(Icons.send_rounded, size: 17),
+                  : Icon(
+                isProcMode
+                    ? Icons.add_shopping_cart_rounded
+                    : Icons.send_rounded,
+                size: 17,
+              ),
               label: Text(
                 _isSubmitting
                     ? 'Sending Request...'
+                    : (isProcMode
+                    ? (qty > 0
+                    ? 'Send Material Request to Inventory Manager ($qty $_matReqUom)'
+                    : 'Send Material Request to Inventory Manager')
                     : (product != null && qty > 0
                     ? 'Send Material Issue Request (-$qty ${product.uom})'
-                    : 'Send Material Issue Request'),
+                    : 'Send Material Issue Request')),
                 style: const TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 14,
                 ),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: InvPalette.primaryIndigo,
+                backgroundColor:
+                isProcMode ? ErpColors.sky : InvPalette.primaryIndigo,
                 foregroundColor: Colors.white,
                 disabledBackgroundColor: palette.borderStrong,
                 elevation: 0,
@@ -999,11 +1330,13 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
         required ProductModel? product,
         required bool isMobile,
       }) {
+    final String empId = _damageEmpIdCtrl.text.trim();
+    final bool empIdValid = _isValidEmpId(empId);
     final int qty = int.tryParse(_damageQtyCtrl.text.trim()) ?? 0;
     final int available = product?.currentStock ?? 0;
     final bool exceeds = product != null && qty > available;
     final bool disabled =
-        product == null || qty <= 0 || exceeds || _isSubmitting;
+        !empIdValid || product == null || qty <= 0 || exceeds || _isSubmitting;
 
     return BentoCard(
       key: const ValueKey('form_damage'),
@@ -1024,22 +1357,10 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
           ),
           Divider(height: 28, color: palette.border),
 
-          _buildSectionLabel(palette, '1. Voucher & Verification'),
+          _buildSectionLabel(palette, '1. Employee & Verification'),
           _buildResponsivePair(
             isMobile,
-            TextFormField(
-              controller: _damageVoucherCtrl,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-              decoration: _inputDeco(
-                palette,
-                label: 'Adjustment Voucher No. *',
-                hint: 'ADJ-2026-101',
-              ),
-            ),
+            _buildEmpIdField(palette, _damageEmpIdCtrl),
             TextFormField(
               controller: _damagePersonCtrl,
               style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
@@ -1119,31 +1440,29 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                   : () async {
                 final prod = product;
                 if (prod == null) return;
+                final rawReporter = _damagePersonCtrl.text.trim();
+                final reporterName =
+                rawReporter.isNotEmpty ? rawReporter : 'ID: $empId';
 
-                final voucherNo = _damageVoucherCtrl.text.trim();
                 setState(() => _isSubmitting = true);
                 try {
                   final result =
                   await _service.submitDamageAdjustmentRequest(
                     product: prod,
                     qtyToDeduct: qty,
-                    voucherNo: voucherNo,
-                    reportedBy: _damagePersonCtrl.text.trim(),
+                    voucherNo: empId,
+                    reportedBy: reporterName,
                     remarks: _damageRemarksCtrl.text.trim(),
                   );
 
                   if (!mounted) return;
                   setState(() {
                     _isSubmitting = false;
-                    if (result.success) {
-                      _clearDamageForm();
-                    }
+                    if (result.success) _clearDamageForm();
                   });
 
                   if (!context.mounted) return;
-                  if (result.success) {
-                    FocusScope.of(context).unfocus();
-                  }
+                  if (result.success) FocusScope.of(context).unfocus();
 
                   await ErpConfirmPopup.show(
                     context,
@@ -1154,7 +1473,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                     isSuccess: result.success,
                     details: result.success
                         ? {
-                      'Voucher No.': voucherNo,
+                      'Biometric / Emp ID': empId,
                       'SKU': prod.skuCode,
                       'Product': prod.productName,
                       'Damaged Qty': '-$qty ${prod.uom}',
@@ -1215,6 +1534,9 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
         required ProductModel? product,
         required bool isMobile,
       }) {
+    final String empId = _returnEmpIdCtrl.text.trim();
+    final bool empIdValid = _isValidEmpId(empId);
+
     final String? selectedProjId = _selectedReturnProjectId;
     final ProjectModel? selectedProj =
     _projectService.findById(selectedProjId);
@@ -1230,7 +1552,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
         int.tryParse(_returnDamagedQtyCtrl.text.trim()) ?? 0;
     final int goodToAdd = totalIssued - damagedCount;
     final bool damagedExceeds = totalIssued > 0 && damagedCount > totalIssued;
-    final bool disabled = product == null ||
+    final bool disabled = !empIdValid ||
+        product == null ||
         totalIssued <= 0 ||
         damagedCount < 0 ||
         damagedExceeds ||
@@ -1255,22 +1578,10 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
           ),
           Divider(height: 28, color: palette.border),
 
-          _buildSectionLabel(palette, '1. Return Voucher & Project'),
+          _buildSectionLabel(palette, '1. Employee & Project'),
           _buildResponsivePair(
             isMobile,
-            TextFormField(
-              controller: _returnVoucherCtrl,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-              decoration: _inputDeco(
-                palette,
-                label: 'Return Voucher No. *',
-                hint: 'ADJ-2026-101',
-              ),
-            ),
+            _buildEmpIdField(palette, _returnEmpIdCtrl),
             TextFormField(
               controller: _returnPersonCtrl,
               style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
@@ -1331,9 +1642,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                 if (selectedProjId != null) {
                   final issuedQty =
                   _getProjectIssuedQtyForProduct(selectedProjId, prod);
-                  if (issuedQty > 0) {
-                    _returnTotalIssuedCtrl.text = '$issuedQty';
-                  }
+                  if (issuedQty > 0) _returnTotalIssuedCtrl.text = '$issuedQty';
                 }
               });
               _returnSkuFocusNode.unfocus();
@@ -1449,10 +1758,11 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                   : () async {
                 final prod = product;
                 if (prod == null) return;
-
-                final voucherNo = _returnVoucherCtrl.text.trim();
                 final ProjectModel? returnProj =
                 _projectService.findById(_selectedReturnProjectId);
+                final rawReturner = _returnPersonCtrl.text.trim();
+                final returnerName =
+                rawReturner.isNotEmpty ? rawReturner : 'ID: $empId';
 
                 setState(() => _isSubmitting = true);
                 try {
@@ -1461,8 +1771,8 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                     product: prod,
                     goodQty: goodToAdd,
                     damagedQty: damagedCount,
-                    voucherNo: voucherNo,
-                    returnedBy: _returnPersonCtrl.text.trim(),
+                    voucherNo: empId,
+                    returnedBy: returnerName,
                     projectId: returnProj?.id,
                     projectName: returnProj?.name ?? '',
                     remarks: _returnRemarksCtrl.text.trim(),
@@ -1471,15 +1781,11 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                   if (!mounted) return;
                   setState(() {
                     _isSubmitting = false;
-                    if (result.success) {
-                      _clearProjectReturnForm();
-                    }
+                    if (result.success) _clearProjectReturnForm();
                   });
 
                   if (!context.mounted) return;
-                  if (result.success) {
-                    FocusScope.of(context).unfocus();
-                  }
+                  if (result.success) FocusScope.of(context).unfocus();
 
                   await ErpConfirmPopup.show(
                     context,
@@ -1490,7 +1796,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                     isSuccess: result.success,
                     details: result.success
                         ? {
-                      'Voucher No.': voucherNo,
+                      'Biometric / Emp ID': empId,
                       'SKU': prod.skuCode,
                       'Good Stock': '+$goodToAdd ${prod.uom}',
                       if (damagedCount > 0)
@@ -1546,368 +1852,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     );
   }
 
-  // ===========================================================================
-  // FORM 4: MATERIAL REQUEST (UNAVAILABLE ITEM -> INV MANAGER -> PURCHASE)
-  // ===========================================================================
-  Widget _buildMaterialRequestForm(
-      BuildContext context, {
-        required InvPalette palette,
-        required bool isMobile,
-      }) {
-    final int reqQty = int.tryParse(_matReqQtyCtrl.text.trim()) ?? 0;
-    final double estPrice =
-        double.tryParse(_matReqEstPriceCtrl.text.trim()) ?? 0.0;
-    final bool disabled =
-        _matReqItemNameCtrl.text.trim().isEmpty || reqQty <= 0 || _isSubmitting;
-
-    return BentoCard(
-      key: const ValueKey('form_material_request'),
-      palette: palette,
-      topStripeColor: ErpColors.sky,
-      padding: EdgeInsets.all(isMobile ? 18 : 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildFormHeader(
-            palette: palette,
-            icon: Icons.add_shopping_cart_rounded,
-            iconColor: ErpColors.sky,
-            iconBg: ErpColors.skySoft,
-            title: 'Material Request (Not in Stock)',
-            subtitle:
-            'Request goes to the Inventory Manager in Requests screen, who can forward it to Purchase Order.',
-          ),
-          Divider(height: 28, color: palette.border),
-
-          _buildSectionLabel(palette, '1. Requester & Project Info'),
-          _buildResponsivePair(
-            isMobile,
-            TextFormField(
-              controller: _matReqVoucherCtrl,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-              decoration: _inputDeco(
-                palette,
-                label: 'Material Request No. *',
-                hint: 'MRQ-2026-101',
-              ),
-            ),
-            TextFormField(
-              controller: _matReqRequestedByCtrl,
-              onChanged: (_) => setState(() {}),
-              style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
-              decoration: _inputDeco(
-                palette,
-                label: 'Requested By (Engineer / Staff) *',
-                hint: 'e.g. Harsh / Jatin',
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          _buildResponsivePair(
-            isMobile,
-            TextFormField(
-              controller: _matReqDeptCtrl,
-              onChanged: (_) => setState(() {}),
-              style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
-              decoration: _inputDeco(
-                palette,
-                label: 'Department / Lab (Optional)',
-                hint: 'e.g. Hardware R&D / Assembly',
-              ),
-            ),
-            _buildProjectSearchAutocomplete(
-              context: context,
-              palette: palette,
-              label: 'Project Name (Optional)',
-              selectedProjectId: _selectedMatReqProjectId,
-              controller: _matReqProjectCtrl,
-              focusNode: _matReqProjectFocusNode,
-              showAddButton: true,
-              targetMode: _OperationMode.materialRequest,
-              onProjectChanged: (proj) {
-                setState(() => _selectedMatReqProjectId = proj?.id);
-              },
-            ),
-          ),
-          const SizedBox(height: 22),
-
-          _buildSectionLabel(palette, '2. Required Material Details'),
-          TextFormField(
-            controller: _matReqItemNameCtrl,
-            onChanged: (_) => setState(() {}),
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: palette.textPrimary,
-            ),
-            decoration: _inputDeco(
-              palette,
-              label: 'Material / Product Name *',
-              hint: 'e.g. ESP32-S3 DevKit / 10uF Tantalum Capacitor',
-            ),
-          ),
-          const SizedBox(height: 14),
-          _buildResponsivePair(
-            isMobile,
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: TextFormField(
-                    controller: _matReqQtyCtrl,
-                    keyboardType: TextInputType.number,
-                    onChanged: (_) => setState(() {}),
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w800,
-                      color: palette.textPrimary,
-                    ),
-                    decoration: _inputDeco(
-                      palette,
-                      label: 'Required Qty *',
-                      hint: 'e.g. 10',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<String>(
-                    value: _matReqUom,
-                    isExpanded: true,
-                    dropdownColor: palette.cardBg,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: palette.textPrimary,
-                    ),
-                    decoration: _inputDeco(palette, label: 'Unit'),
-                    items: _uomOptions
-                        .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                        .toList(),
-                    onChanged: (val) {
-                      if (val != null) setState(() => _matReqUom = val);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            TextFormField(
-              controller: _matReqEstPriceCtrl,
-              keyboardType:
-              const TextInputType.numberWithOptions(decimal: true),
-              onChanged: (_) => setState(() {}),
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-              decoration: _inputDeco(
-                palette,
-                label: 'Estimated Unit Price in ₹ (Optional)',
-                hint: 'e.g. 450',
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          _buildResponsivePair(
-            isMobile,
-            DropdownButtonFormField<RequestPriority>(
-              value: _matReqPriority,
-              isExpanded: true,
-              dropdownColor: palette.cardBg,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-              decoration: _inputDeco(palette, label: 'Priority *'),
-              items: const [
-                DropdownMenuItem(
-                  value: RequestPriority.normal,
-                  child: Text('Normal'),
-                ),
-                DropdownMenuItem(
-                  value: RequestPriority.urgent,
-                  child: Text('Urgent'),
-                ),
-                DropdownMenuItem(
-                  value: RequestPriority.critical,
-                  child: Text('Critical'),
-                ),
-              ],
-              onChanged: (val) {
-                if (val != null) setState(() => _matReqPriority = val);
-              },
-            ),
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () async {
-                final picked = await showDatePicker(
-                  context: context,
-                  initialDate: _matReqRequiredDate,
-                  firstDate: DateTime.now(),
-                  lastDate: DateTime.now().add(const Duration(days: 365)),
-                );
-                if (picked != null) {
-                  setState(() => _matReqRequiredDate = picked);
-                }
-              },
-              child: InputDecorator(
-                decoration: _inputDeco(
-                  palette,
-                  label: 'Required By Date *',
-                  suffixIcon: Icon(
-                    Icons.calendar_today_outlined,
-                    size: 17,
-                    color: palette.textSecondary,
-                  ),
-                ),
-                child: Text(
-                  _formatDate(_matReqRequiredDate),
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: palette.textPrimary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 22),
-
-          _buildSectionLabel(palette, '3. Specification / Purchase Notes'),
-          TextFormField(
-            controller: _matReqRemarksCtrl,
-            maxLines: 2,
-            style: TextStyle(fontSize: 13.5, color: palette.textPrimary),
-            decoration: _inputDeco(
-              palette,
-              label: 'Specification, Brand, or Reference Link (Optional)',
-              hint: 'e.g. Package 0603 SMD, Mouser/Robu link or exact part no.',
-            ),
-          ),
-          const SizedBox(height: 22),
-
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton.icon(
-              onPressed: disabled
-                  ? null
-                  : () async {
-                final voucherNo = _matReqVoucherCtrl.text.trim();
-                final itemName = _matReqItemNameCtrl.text.trim();
-                final uom = _matReqUom;
-                final priority = _matReqPriority;
-                final reqDate = _matReqRequiredDate;
-                final ProjectModel? selectedProj =
-                _projectService.findById(_selectedMatReqProjectId);
-
-                setState(() => _isSubmitting = true);
-                try {
-                  final result = await _service.submitNewMaterialRequest(
-                    requestVoucherNo: voucherNo,
-                    productName: itemName,
-                    category: 'General',
-                    requestedQty: reqQty,
-                    uom: uom,
-                    estimatedUnitPrice: estPrice,
-                    priority: priority,
-                    requiredByDate: reqDate,
-                    requestedBy: _matReqRequestedByCtrl.text.trim(),
-                    department: _matReqDeptCtrl.text.trim(),
-                    projectId: selectedProj?.id,
-                    projectName: selectedProj?.name ?? '',
-                    remarks: _matReqRemarksCtrl.text.trim(),
-                  );
-
-                  if (!mounted) return;
-                  setState(() {
-                    _isSubmitting = false;
-                    if (result.success) {
-                      _clearMaterialRequestForm();
-                    }
-                  });
-
-                  if (!context.mounted) return;
-                  if (result.success) {
-                    FocusScope.of(context).unfocus();
-                  }
-
-                  final String prioLabel = switch (priority) {
-                    RequestPriority.critical => 'Critical',
-                    RequestPriority.urgent => 'Urgent',
-                    RequestPriority.normal => 'Normal',
-                  };
-
-                  await ErpConfirmPopup.show(
-                    context,
-                    title: result.success
-                        ? 'Material Request Sent!'
-                        : 'Request Failed',
-                    message: result.message,
-                    isSuccess: result.success,
-                    details: result.success
-                        ? {
-                      'Request No.': voucherNo,
-                      'Item': itemName,
-                      'Quantity': '$reqQty $uom',
-                      'Priority': prioLabel,
-                      'Required By': _formatDate(reqDate),
-                      if (selectedProj != null)
-                        'Project': selectedProj.name,
-                    }
-                        : null,
-                  );
-                } finally {
-                  if (mounted && _isSubmitting) {
-                    setState(() => _isSubmitting = false);
-                  }
-                }
-              },
-              icon: _isSubmitting
-                  ? const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              )
-                  : const Icon(Icons.send_rounded, size: 17),
-              label: Text(
-                _isSubmitting
-                    ? 'Sending Request...'
-                    : (reqQty > 0
-                    ? 'Send Material Request to Inventory Manager ($reqQty $_matReqUom)'
-                    : 'Send Material Request to Inventory Manager'),
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: InvPalette.primaryIndigo,
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: palette.borderStrong,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildFormHeader({
     required InvPalette palette,
     required IconData icon,
@@ -1943,10 +1887,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               const SizedBox(height: 2),
               Text(
                 subtitle,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: palette.textSecondary,
-                ),
+                style: TextStyle(fontSize: 12, color: palette.textSecondary),
               ),
             ],
           ),
@@ -2013,11 +1954,17 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
   // ===========================================================================
   // RIGHT COLUMN TOP: MATERIAL REQUEST WORKFLOW SUMMARY CARD
   // ===========================================================================
-  Widget _buildMaterialRequestSummaryCard({required InvPalette palette}) {
-    final itemName = _matReqItemNameCtrl.text.trim();
-    final qty = int.tryParse(_matReqQtyCtrl.text.trim()) ?? 0;
+  Widget _buildMaterialRequestSummaryCard({
+    required InvPalette palette,
+    ProductModel? existingProduct,
+  }) {
+    final empId = _issueEmpIdCtrl.text.trim();
+    final itemName = existingProduct != null
+        ? existingProduct.productName
+        : _issueSkuCtrl.text.trim();
+    final qty = int.tryParse(_issueQtyCtrl.text.trim()) ?? 0;
     final price = double.tryParse(_matReqEstPriceCtrl.text.trim()) ?? 0.0;
-    final linkedProj = _projectService.findById(_selectedMatReqProjectId);
+    final linkedProj = _projectService.findById(_selectedIssueProjectId);
 
     final (String pLabel, Color pColor, Color pBg) = switch (_matReqPriority) {
       RequestPriority.critical => (
@@ -2047,18 +1994,14 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Procurement Request Preview',
+                'Material Request Preview',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
                   color: palette.textPrimary,
                 ),
               ),
-              GlowingStatusBadge(
-                label: pLabel,
-                textColor: pColor,
-                bgColor: pBg,
-              ),
+              GlowingStatusBadge(label: pLabel, textColor: pColor, bgColor: pBg),
             ],
           ),
           const SizedBox(height: 14),
@@ -2104,6 +2047,22 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             ),
           ),
           const SizedBox(height: 14),
+          if (empId.isNotEmpty)
+            _buildVerifyRow(
+              palette,
+              'Biometric / Emp ID',
+              empId,
+              valueColor: InvPalette.primaryIndigo,
+              bold: true,
+            ),
+          if (existingProduct != null)
+            _buildVerifyRow(
+              palette,
+              'Existing SKU',
+              '${existingProduct.skuCode} (Stock: ${existingProduct.currentStock} ${existingProduct.uom})',
+              valueColor: palette.rosePillText,
+              bold: true,
+            ),
           _buildVerifyRow(
             palette,
             'Item Requested',
@@ -2198,10 +2157,12 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
     ProjectModel? linkedProj;
     bool hasError = false;
     String errorBanner = '';
+    String activeEmpId = '';
 
     switch (_activeMode) {
       case _OperationMode.materialIssue:
         product = issueProd;
+        activeEmpId = _issueEmpIdCtrl.text.trim();
         final qty = int.tryParse(_issueQtyCtrl.text.trim()) ?? 0;
         delta = -qty;
         impactTitle = 'Material Issue Impact';
@@ -2217,6 +2178,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
 
       case _OperationMode.damageScrap:
         product = damageProd;
+        activeEmpId = _damageEmpIdCtrl.text.trim();
         final qty = int.tryParse(_damageQtyCtrl.text.trim()) ?? 0;
         delta = -qty;
         impactTitle = 'Damage Deduction Impact';
@@ -2231,6 +2193,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
 
       case _OperationMode.projectReturn:
         product = returnProd;
+        activeEmpId = _returnEmpIdCtrl.text.trim();
         final issued = int.tryParse(_returnTotalIssuedCtrl.text.trim()) ?? 0;
         final damaged = int.tryParse(_returnDamagedQtyCtrl.text.trim()) ?? 0;
         delta = (issued - damaged).clamp(0, 999999);
@@ -2244,9 +2207,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
           'Damaged count ($damaged) cannot exceed total issued ($issued).';
         }
         break;
-
-      case _OperationMode.materialRequest:
-        return _buildMaterialRequestSummaryCard(palette: palette);
     }
 
     if (product == null) {
@@ -2282,7 +2242,9 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Select a Material SKU to preview live stock impact.',
+                    _activeMode == _OperationMode.materialIssue
+                        ? 'Select an existing SKU to preview stock impact, or type a new item name to raise a Material Request.'
+                        : 'Select a Material SKU to preview live stock impact.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 12.5,
@@ -2328,7 +2290,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             ],
           ),
           const SizedBox(height: 14),
-
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -2422,8 +2383,15 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
               ],
             ),
           ),
-
           const SizedBox(height: 14),
+          if (activeEmpId.isNotEmpty)
+            _buildVerifyRow(
+              palette,
+              'Biometric / Emp ID',
+              activeEmpId,
+              valueColor: InvPalette.primaryIndigo,
+              bold: true,
+            ),
           _buildVerifyRow(palette, 'SKU Code', product.skuCode, bold: true),
           _buildVerifyRow(palette, 'Product', product.productName),
           _buildVerifyRow(
@@ -2445,7 +2413,6 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
             InvFormatters.formatInrFull(estValue),
             bold: true,
           ),
-
           if (hasError) ...[
             const SizedBox(height: 12),
             Container(
@@ -2556,6 +2523,12 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                   ? 'Req ${req.quantity} ${req.uom}'
                   : (isPositive ? '+$delta ${req.uom}' : '$delta ${req.uom}');
 
+              final String refPrefix = RegExp(r'^\d+$').hasMatch(
+                req.voucherNo.trim(),
+              )
+                  ? 'ID: ${req.voucherNo.trim()}'
+                  : req.voucherNo.trim();
+
               final (Color sText, Color sBg, String sLabel) =
               switch (req.status) {
                 StockApprovalStatus.pending => (
@@ -2593,7 +2566,7 @@ class _MaterialIssueScreenState extends State<MaterialIssueScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '${req.voucherNo} • ${req.productName}',
+                            '$refPrefix • ${req.productName}',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,

@@ -575,17 +575,73 @@ class InventoryService extends ChangeNotifier {
   // ==========================================================================
   // FORM PREVIEW CODE GENERATORS (UI PRE-FILLS)
   // ==========================================================================
-  String generateAutoSku(String category) {
-    final prefix = switch (category) {
-      'Raw Material' => 'RM',
-      'Finished Goods' => 'FG',
-      'Spare Parts' => 'SP',
-      'Packaging' => 'PK',
-      'Assets' => 'AS',
-      _ => 'GN',
+  String generateAutoSku(String category, {String subCategory = ''}) {
+    final cleanCat = category.trim();
+    final cleanSub = subCategory.trim();
+
+    // 1. Category 2-letter prefix (matches backend stock-register format)
+    final catPrefix = switch (cleanCat.toLowerCase()) {
+      'raw material' => 'RM',
+      'finished goods' => 'FG',
+      'spare parts' => 'SP',
+      'packaging' => 'PK',
+      'assets' => 'AS',
+      _ => cleanCat
+          .replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
+          .toUpperCase()
+          .padRight(2, 'X')
+          .substring(0, 2),
     };
-    final randomNum = 1000 + Random().nextInt(8999);
-    return 'SKU-$prefix-$randomNum';
+
+    // 2. Sub-Category 3-letter prefix (e.g., "Demo Unit" -> "DEM")
+    final subPrefix = cleanSub.isEmpty
+        ? 'GEN'
+        : cleanSub
+        .replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
+        .toUpperCase()
+        .padRight(3, 'X')
+        .substring(0, 3);
+
+    final basePrefix = '$catPrefix-$subPrefix-';
+
+    // 3. Find highest existing number for this prefix or same Category + Sub-Category
+    int maxSeq = 0;
+    int subCatCount = 0;
+
+    for (final p in _products) {
+      final skuUpper = p.skuCode.trim().toUpperCase();
+      if (skuUpper.startsWith(basePrefix)) {
+        final tail = skuUpper.substring(basePrefix.length);
+        final numMatch = RegExp(r'^(\d+)').firstMatch(tail);
+        if (numMatch != null) {
+          final n = int.tryParse(numMatch.group(1)!) ?? 0;
+          if (n > maxSeq) maxSeq = n;
+        }
+      }
+
+      if (cleanCat.isNotEmpty &&
+          cleanSub.isNotEmpty &&
+          p.category.trim().toLowerCase() == cleanCat.toLowerCase() &&
+          (p.subCategory.trim().isEmpty
+              ? 'general'
+              : p.subCategory.trim().toLowerCase()) ==
+              cleanSub.toLowerCase()) {
+        subCatCount++;
+      }
+    }
+
+    int nextNum = (maxSeq > subCatCount ? maxSeq : subCatCount) + 1;
+    String candidate = '$basePrefix${nextNum.toString().padLeft(2, '0')}';
+
+    // Guarantee uniqueness
+    while (_products.any(
+          (p) => p.skuCode.trim().toUpperCase() == candidate,
+    )) {
+      nextNum++;
+      candidate = '$basePrefix${nextNum.toString().padLeft(2, '0')}';
+    }
+
+    return candidate;
   }
 
   String generateNextIssueSlip() {
